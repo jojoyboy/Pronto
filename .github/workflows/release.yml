@@ -1,0 +1,31 @@
+name: Release Pronto
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build universal release & packages
+        run: make dist
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build.noindex/Pronto-macOS.zip
+            build.noindex/Pronto-Installer.pkg
+          generate_release_notes: true

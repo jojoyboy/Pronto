@@ -1,0 +1,809 @@
+import AppKit
+import Combine
+import ProntoCore
+
+@MainActor
+final class PopoverViewController: NSViewController, NSTextFieldDelegate {
+    private let vm: PopoverViewModel
+    private let onOpenSettings: () -> Void
+    private let onResizeStart: () -> Void
+    private let onResizeDeltaY: (CGFloat) -> Void
+    private let onResizeEnd: () -> Void
+
+    private let rootView = DropReceivingRootView()
+    private let bannerBox = StyledBoxView()
+    private let bannerLabel = NSTextField(labelWithString: "")
+    private let quickAddBar: QuickAddBarView
+    private let monthGrid: MonthCalendarGridView
+    private let agendaList: AgendaListView
+    private let detailView: ItemDetailView
+    private let dividerLine = HairlineDivider()
+
+    // Search panel
+    private let searchContainer = NSStackView()
+    private let searchField = NSTextField()
+    private let searchResultsStack = NSStackView()
+
+    // Toast & Footer
+    private let toastWrap = NSView()
+    private let toastBox = StyledBoxView()
+    private let toastLabel = NSTextField(labelWithString: "")
+    private let toastUndoBtn = PillButton(title: "Undo ⌘Z", font: .systemFont(ofSize: 11, weight: .bold), horizontalPadding: 8, verticalPadding: 3)
+
+    private let footerCapsule = NSVisualEffectView()
+    private let calPill = FooterActionButton(symbolName: "calendar", shortcut: "⌘0", tooltip: "Open Apple Calendar (⌘0)")
+    private let remPill = FooterActionButton(symbolName: "checklist", shortcut: "⌘R", tooltip: "Open Apple Reminders (⌘R)")
+    private let searchPill = FooterActionButton(symbolName: "magnifyingglass", shortcut: "⌘F", tooltip: "Search (⌘F)")
+    private let groupPill = FooterGroupButton()
+    private let gearGlass = NSVisualEffectView()
+    private let gearButton = NSButton()
+
+    private var cancellables = Set<AnyCancellable>()
+    private var refreshObserver: NSObjectProtocol?
+
+    init(
+        vm: PopoverViewModel,
+        onOpenSettings: @escaping () -> Void,
+        onResizeStart: @escaping () -> Void,
+        onResizeDeltaY: @escaping (CGFloat) -> Void,
+        onResizeEnd: @escaping () -> Void
+    ) {
+        self.vm = vm
+        self.onOpenSettings = onOpenSettings
+        self.onResizeStart = onResizeStart
+        self.onResizeDeltaY = onResizeDeltaY
+        self.onResizeEnd = onResizeEnd
+        self.quickAddBar = QuickAddBarView(vm: vm)
+        self.monthGrid = MonthCalendarGridView(vm: vm)
+        self.agendaList = AgendaListView(vm: vm)
+        self.detailView = ItemDetailView(vm: vm)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let refreshObserver {
+            NotificationCenter.default.removeObserver(refreshObserver)
+        }
+    }
+
+    override func loadView() {
+        rootView.wantsLayer = true
+        rootView.onImageDropped = { [weak self] img in
+            self?.vm.handleImage(img)
+        }
+        self.view = rootView
+
+        // Permission / Sample Mode Banner
+        bannerBox.cornerRadius = 0
+        bannerBox.borderWidth = 0
+        bannerBox.fillColor = ProntoTheme.amber.withAlphaComponent(0.16)
+        bannerBox.setContentHuggingPriority(.required, for: .vertical)
+        bannerBox.setContentCompressionResistancePriority(.required, for: .vertical)
+        let bannerRow = NSStackView()
+        bannerRow.orientation = .horizontal
+        bannerRow.spacing = 8
+        bannerRow.alignment = .centerY
+        bannerRow.translatesAutoresizingMaskIntoConstraints = false
+        bannerLabel.stringValue = "Sample schedule · Grant Calendar & Reminders access"
+        bannerLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        let grantPill = PillButton(title: "Grant", font: .systemFont(ofSize: 11, weight: .semibold), horizontalPadding: 8, verticalPadding: 3)
+        grantPill.fillColor = ProntoTheme.amber
+        grantPill.textColor = .white
+        grantPill.onClick = { [weak self] in self?.grantAccessClicked() }
+        bannerRow.addArrangedSubview(bannerLabel)
+        bannerRow.addArrangedSubview(NSView())
+        bannerRow.addArrangedSubview(grantPill)
+        bannerBox.addSubview(bannerRow)
+        NSLayoutConstraint.activate([
+            bannerRow.topAnchor.constraint(equalTo: bannerBox.topAnchor, constant: 6),
+            bannerRow.bottomAnchor.constraint(equalTo: bannerBox.bottomAnchor, constant: -6),
+            bannerRow.leadingAnchor.constraint(equalTo: bannerBox.leadingAnchor, constant: 14),
+            bannerRow.trailingAnchor.constraint(equalTo: bannerBox.trailingAnchor, constant: -14)
+        ])
+
+        // Body Stack (flexes vertically so AgendaList / Detail / Search expand to fill popover height)
+        let body = NSStackView()
+        body.orientation = .vertical
+        body.spacing = 10
+        body.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 8, right: 14)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        body.setContentHuggingPriority(.init(1), for: .vertical)
+        body.setContentCompressionResistancePriority(.init(1), for: .vertical)
+
+        body.addArrangedSubview(quickAddBar)
+        quickAddBar.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        buildSearchPanel()
+        body.addArrangedSubview(searchContainer)
+        searchContainer.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        body.addArrangedSubview(monthGrid)
+        monthGrid.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        dividerLine.setContentHuggingPriority(.required, for: .vertical)
+        dividerLine.setContentCompressionResistancePriority(.required, for: .vertical)
+        body.addArrangedSubview(dividerLine)
+        dividerLine.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        body.addArrangedSubview(agendaList)
+        agendaList.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        body.addArrangedSubview(detailView)
+        detailView.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
+
+        // Toast bar
+        toastWrap.translatesAutoresizingMaskIntoConstraints = false
+        toastWrap.setContentHuggingPriority(.required, for: .vertical)
+        toastWrap.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        toastBox.cornerRadius = 10
+        toastBox.borderWidth = 1
+        toastBox.translatesAutoresizingMaskIntoConstraints = false
+        let toastRow = NSStackView()
+        toastRow.orientation = .horizontal
+        toastRow.alignment = .centerY
+        toastRow.spacing = 8
+        toastRow.translatesAutoresizingMaskIntoConstraints = false
+        toastUndoBtn.onClick = { [weak self] in self?.undoClicked() }
+        toastRow.addArrangedSubview(toastLabel)
+        toastRow.addArrangedSubview(NSView())
+        toastRow.addArrangedSubview(toastUndoBtn)
+        toastBox.addSubview(toastRow)
+        toastWrap.addSubview(toastBox)
+        NSLayoutConstraint.activate([
+            toastRow.topAnchor.constraint(equalTo: toastBox.topAnchor, constant: 6),
+            toastRow.bottomAnchor.constraint(equalTo: toastBox.bottomAnchor, constant: -6),
+            toastRow.leadingAnchor.constraint(equalTo: toastBox.leadingAnchor, constant: 10),
+            toastRow.trailingAnchor.constraint(equalTo: toastBox.trailingAnchor, constant: -10),
+            toastBox.topAnchor.constraint(equalTo: toastWrap.topAnchor),
+            toastBox.bottomAnchor.constraint(equalTo: toastWrap.bottomAnchor, constant: -6),
+            toastBox.leadingAnchor.constraint(equalTo: toastWrap.leadingAnchor, constant: 14),
+            toastBox.trailingAnchor.constraint(equalTo: toastWrap.trailingAnchor, constant: -14)
+        ])
+
+        // Footer bar
+        let footerRow = buildFooterBar()
+        footerRow.setContentHuggingPriority(.required, for: .vertical)
+        footerRow.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        // Bottom drag resize handle
+        let resizeHandle = ResizeHandleView()
+        resizeHandle.onDragStart = { [weak self] in self?.onResizeStart() }
+        resizeHandle.onDragDeltaY = { [weak self] dy in self?.onResizeDeltaY(dy) }
+        resizeHandle.onDragEnd = { [weak self] in self?.onResizeEnd() }
+        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.setContentHuggingPriority(.required, for: .vertical)
+        resizeHandle.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        // Main stack
+        let mainStack = NSStackView(views: [bannerBox, body, toastWrap, footerRow, resizeHandle])
+        mainStack.orientation = .vertical
+        mainStack.spacing = 0
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        rootView.addSubview(mainStack)
+
+        NSLayoutConstraint.activate([
+            mainStack.topAnchor.constraint(equalTo: rootView.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+
+            bannerBox.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            body.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            toastWrap.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            footerRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            resizeHandle.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            resizeHandle.heightAnchor.constraint(equalToConstant: 12)
+        ])
+
+        bindObservers()
+        refreshAll()
+    }
+
+    private func buildSearchPanel() {
+        searchContainer.orientation = .vertical
+        searchContainer.spacing = 8
+        searchContainer.isHidden = true
+        searchContainer.setContentHuggingPriority(.init(1), for: .vertical)
+        searchContainer.setContentCompressionResistancePriority(.init(1), for: .vertical)
+
+        searchField.placeholderString = "Search events, reminders, months (December), or year…"
+        searchField.bezelStyle = .roundedBezel
+        searchField.delegate = self
+        searchField.setContentHuggingPriority(.required, for: .vertical)
+        searchContainer.addArrangedSubview(searchField)
+        searchField.widthAnchor.constraint(equalTo: searchContainer.widthAnchor).isActive = true
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        scroll.setContentCompressionResistancePriority(.init(1), for: .vertical)
+
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        searchResultsStack.orientation = .vertical
+        searchResultsStack.spacing = 5
+        searchResultsStack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(searchResultsStack)
+        scroll.documentView = doc
+        searchContainer.addArrangedSubview(scroll)
+        scroll.widthAnchor.constraint(equalTo: searchContainer.widthAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            searchResultsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 2),
+            searchResultsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            searchResultsStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            searchResultsStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -2)
+        ])
+    }
+
+    private func buildFooterBar() -> NSView {
+        let wrap = NSStackView()
+        wrap.orientation = .horizontal
+        wrap.alignment = .centerY
+        wrap.spacing = 8
+        wrap.edgeInsets = NSEdgeInsets(top: 2, left: 14, bottom: 2, right: 14)
+
+        footerCapsule.material = .popover
+        footerCapsule.blendingMode = .withinWindow
+        footerCapsule.state = .active
+        footerCapsule.wantsLayer = true
+        footerCapsule.layer?.cornerRadius = 16
+        footerCapsule.layer?.borderWidth = 1
+        footerCapsule.layer?.masksToBounds = true
+        footerCapsule.translatesAutoresizingMaskIntoConstraints = false
+        footerCapsule.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+        let inner = NSStackView()
+        inner.orientation = .horizontal
+        inner.alignment = .centerY
+        inner.spacing = 8
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        calPill.onClick = { [weak self] in self?.openCalendarClicked() }
+        remPill.onClick = { [weak self] in self?.openRemindersClicked() }
+        searchPill.onClick = { [weak self] in self?.toggleSearchClicked() }
+        groupPill.onClick = { [weak self] in self?.showGroupsMenu() }
+
+        let sep = NSView()
+        sep.wantsLayer = true
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        sep.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        sep.layer?.backgroundColor = NSColor.separatorColor.cgColor
+
+        inner.addArrangedSubview(calPill)
+        inner.addArrangedSubview(remPill)
+        inner.addArrangedSubview(searchPill)
+        inner.addArrangedSubview(sep)
+        inner.addArrangedSubview(groupPill)
+
+        footerCapsule.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.centerYAnchor.constraint(equalTo: footerCapsule.centerYAnchor),
+            inner.leadingAnchor.constraint(equalTo: footerCapsule.leadingAnchor, constant: 10),
+            inner.trailingAnchor.constraint(equalTo: footerCapsule.trailingAnchor, constant: -10)
+        ])
+
+        gearGlass.material = .popover
+        gearGlass.blendingMode = .withinWindow
+        gearGlass.state = .active
+        gearGlass.wantsLayer = true
+        gearGlass.layer?.cornerRadius = 16
+        gearGlass.layer?.borderWidth = 1
+        gearGlass.layer?.masksToBounds = true
+        gearGlass.translatesAutoresizingMaskIntoConstraints = false
+        gearGlass.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        gearGlass.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+        gearButton.image = NSImage(systemSymbolName: "gearshape.fill", accessibilityDescription: "Settings")
+        gearButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        gearButton.isBordered = false
+        gearButton.target = self
+        gearButton.action = #selector(settingsClicked)
+        gearButton.toolTip = "Settings (⌘,)"
+        gearButton.translatesAutoresizingMaskIntoConstraints = false
+        gearGlass.addSubview(gearButton)
+        NSLayoutConstraint.activate([
+            gearButton.centerXAnchor.constraint(equalTo: gearGlass.centerXAnchor),
+            gearButton.centerYAnchor.constraint(equalTo: gearGlass.centerYAnchor),
+            gearButton.widthAnchor.constraint(equalToConstant: 28),
+            gearButton.heightAnchor.constraint(equalToConstant: 28)
+        ])
+
+        wrap.addArrangedSubview(footerCapsule)
+        wrap.addArrangedSubview(NSView())
+        wrap.addArrangedSubview(gearGlass)
+        return wrap
+    }
+
+    private func bindObservers() {
+        vm.eventKit.$allItems
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshAll() }
+            .store(in: &cancellables)
+
+        vm.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.refreshAll()
+                }
+            }
+            .store(in: &cancellables)
+
+        refreshObserver = NotificationCenter.default.addObserver(
+            forName: .prontoNeedsRefresh,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAll()
+            }
+        }
+    }
+
+    func focusQuickAdd() {
+        quickAddBar.focusMainField()
+    }
+
+    func toggleNotesFocus() {
+        quickAddBar.toggleNotesFocus()
+    }
+
+    func focusSearch() {
+        refreshAll()
+        view.window?.makeFirstResponder(searchField)
+    }
+
+    var isEditingText: Bool {
+        if quickAddBar.isEditingText { return true }
+        if let fr = view.window?.firstResponder, fr === searchField.currentEditor() { return true }
+        return false
+    }
+
+    func refreshAll() {
+        switch vm.settings.theme {
+        case .system: view.window?.appearance = nil
+        case .light: view.window?.appearance = NSAppearance(named: .aqua)
+        case .dark: view.window?.appearance = NSAppearance(named: .darkAqua)
+        }
+        rootView.layer?.backgroundColor = ProntoTheme.background(rootView).cgColor
+        footerCapsule.layer?.borderColor = ProntoTheme.subtleBorder(rootView).cgColor
+        gearGlass.layer?.borderColor = ProntoTheme.subtleBorder(rootView).cgColor
+        gearButton.contentTintColor = ProntoTheme.primaryText(rootView)
+
+        bannerBox.isHidden = !vm.eventKit.isSampleMode
+        quickAddBar.refresh()
+
+        if vm.isSearchMode {
+            searchContainer.isHidden = false
+            monthGrid.isHidden = true
+            dividerLine.isHidden = true
+            agendaList.isHidden = true
+            detailView.isHidden = true
+            rebuildSearchResults()
+        } else if let selected = vm.selectedItem {
+            searchContainer.isHidden = true
+            monthGrid.isHidden = true
+            dividerLine.isHidden = true
+            agendaList.isHidden = true
+            detailView.isHidden = false
+            detailView.refresh(with: selected)
+        } else {
+            searchContainer.isHidden = true
+            monthGrid.isHidden = false
+            dividerLine.isHidden = false
+            agendaList.isHidden = false
+            detailView.isHidden = true
+            monthGrid.refresh()
+            agendaList.refresh()
+        }
+
+        // Toast
+        let notice = vm.statusNotice ?? (vm.eventKit.canUndo ? vm.eventKit.undoBannerMessage : nil)
+        toastWrap.isHidden = (notice == nil)
+        if let notice {
+            toastBox.fillColor = ProntoTheme.cardTint(rootView)
+            toastBox.borderColor = ProntoTheme.subtleBorder(rootView)
+            toastLabel.stringValue = notice
+            toastLabel.font = .systemFont(ofSize: 11.5 * vm.settings.textSize.scale, weight: .medium)
+            toastLabel.textColor = ProntoTheme.primaryText(rootView)
+            toastUndoBtn.isHidden = !vm.eventKit.canUndo
+            toastUndoBtn.fillColor = ProntoTheme.accent.withAlphaComponent(0.14)
+            toastUndoBtn.hoverColor = ProntoTheme.accent.withAlphaComponent(0.22)
+            toastUndoBtn.textColor = ProntoTheme.accent
+        }
+
+        // Footer items
+        let scale = vm.settings.textSize.scale
+        calPill.refreshStyle(scale: scale, active: false)
+        remPill.refreshStyle(scale: scale, active: false)
+        searchPill.refreshStyle(scale: scale, active: vm.isSearchMode)
+        groupPill.configure(name: vm.settings.activeGroup?.name ?? "All", scale: scale)
+
+        // Confirm delete alert if pending
+        if let item = vm.confirmDeleteItem {
+            vm.confirmDeleteItem = nil
+            let alert = NSAlert()
+            alert.messageText = "Delete “\(item.title)” and notify invitees?"
+            alert.informativeText = "This event has invitees. Removing it may send a cancellation notice."
+            alert.addButton(withTitle: "Delete")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                Task {
+                    await vm.eventKit.deleteItem(item)
+                    if vm.selectedItem?.id == item.id {
+                        vm.closeItemDetail()
+                    }
+                    refreshAll()
+                }
+            }
+        }
+    }
+
+    private func rebuildSearchResults() {
+        searchResultsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let results = vm.searchResults
+        if vm.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            let hint = NSTextField(labelWithString: "Type a keyword, a month like “December”, or a year.")
+            hint.textColor = ProntoTheme.secondaryText(rootView)
+            searchResultsStack.addArrangedSubview(hint)
+            return
+        }
+        if results.isEmpty {
+            let none = NSTextField(labelWithString: "No matching events or reminders")
+            none.textColor = ProntoTheme.secondaryText(rootView)
+            searchResultsStack.addArrangedSubview(none)
+            return
+        }
+        let df = DateFormatter()
+        df.calendar = vm.activeCalendar
+        df.timeZone = vm.activeCalendar.timeZone
+        df.dateFormat = "EEE d MMM yyyy, h:mm a"
+
+        for (idx, item) in results.enumerated() {
+            let card = StyledBoxView()
+            card.cornerRadius = 9
+            card.borderWidth = 1
+            card.fillColor = ProntoTheme.cardBackground(rootView)
+            card.borderColor = ProntoTheme.subtleBorder(rootView)
+
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
+            row.translatesAutoresizingMaskIntoConstraints = false
+
+            let textCol = NSStackView()
+            textCol.orientation = .vertical
+            textCol.alignment = .leading
+            textCol.spacing = 2
+            let titleLbl = NSTextField(labelWithString: item.title)
+            titleLbl.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            let dateBtn = NSButton(title: df.string(from: item.startDate), target: self, action: #selector(searchJumpClicked(_:)))
+            dateBtn.tag = idx
+            dateBtn.isBordered = false
+            dateBtn.font = .systemFont(ofSize: 11)
+            dateBtn.contentTintColor = ProntoTheme.sky
+            textCol.addArrangedSubview(titleLbl)
+            textCol.addArrangedSubview(dateBtn)
+
+            let openPill = PillButton(title: "Open", font: .systemFont(ofSize: 11, weight: .semibold), horizontalPadding: 9, verticalPadding: 3.5)
+            openPill.fillColor = ProntoTheme.primaryText(rootView).withAlphaComponent(0.08)
+            openPill.textColor = ProntoTheme.primaryText(rootView)
+            openPill.onClick = { [weak self] in
+                guard let self else { return }
+                let res = self.vm.searchResults
+                guard idx < res.count else { return }
+                self.vm.openItem(res[idx])
+                self.refreshAll()
+            }
+
+            row.addArrangedSubview(textCol)
+            row.addArrangedSubview(NSView())
+            row.addArrangedSubview(openPill)
+            card.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: card.topAnchor, constant: 7),
+                row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -7),
+                row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+                row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10)
+            ])
+            searchResultsStack.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: searchResultsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func showGroupsMenu() {
+        let menu = NSMenu()
+        let allItem = NSMenuItem(title: "All Calendars", action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
+        allItem.target = self
+        allItem.representedObject = nil
+        allItem.state = (vm.settings.activeGroupId == nil) ? .on : .off
+        menu.addItem(allItem)
+
+        if !vm.settings.calendarGroups.isEmpty {
+            menu.addItem(.separator())
+            for grp in vm.settings.calendarGroups {
+                let label = grp.shortcutDigit.map { "\(grp.name)  ⌘\($0)" } ?? grp.name
+                let mi = NSMenuItem(title: label, action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = grp.id.uuidString
+                mi.state = (vm.settings.activeGroupId == grp.id) ? .on : .off
+                menu.addItem(mi)
+            }
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: groupPill.bounds.height + 6), in: groupPill)
+    }
+
+    @objc private func groupMenuPicked(_ sender: NSMenuItem) {
+        if let idStr = sender.representedObject as? String, let uuid = UUID(uuidString: idStr) {
+            vm.settings.activeGroupId = uuid
+        } else {
+            vm.settings.activeGroupId = nil
+        }
+        refreshAll()
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        vm.searchText = searchField.stringValue
+        rebuildSearchResults()
+    }
+
+    @objc private func searchJumpClicked(_ sender: NSButton) {
+        let results = vm.searchResults
+        guard sender.tag >= 0 && sender.tag < results.count else { return }
+        vm.jumpToDate(results[sender.tag].startDate)
+        vm.isSearchMode = false
+        refreshAll()
+    }
+
+    private func grantAccessClicked() {
+        Task {
+            _ = await vm.eventKit.requestEventsAccess()
+            _ = await vm.eventKit.requestRemindersAccess()
+            refreshAll()
+        }
+    }
+
+    private func undoClicked() {
+        Task {
+            await vm.eventKit.undoLastAction()
+            refreshAll()
+        }
+    }
+
+    private func openCalendarClicked() { vm.openCalendarApp() }
+    private func openRemindersClicked() { vm.openRemindersApp() }
+
+    private func toggleSearchClicked() {
+        vm.isSearchMode.toggle()
+        if vm.isSearchMode { focusSearch() } else { refreshAll() }
+    }
+
+    @objc private func settingsClicked() { onOpenSettings() }
+}
+
+private final class FooterActionButton: NSView {
+    var onClick: (() -> Void)?
+    private let icon = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    init(symbolName: String, shortcut: String, tooltip: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        self.toolTip = tooltip
+
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 3.5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: tooltip)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        label.stringValue = shortcut
+        label.font = .systemFont(ofSize: 10.5, weight: .medium)
+
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(label)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshStyle(scale: CGFloat, active: Bool) {
+        icon.contentTintColor = active ? ProntoTheme.accent : ProntoTheme.primaryText(self)
+        label.textColor = active ? ProntoTheme.accent : ProntoTheme.secondaryText(self)
+        label.font = .systemFont(ofSize: 10.5 * min(scale, 1.12), weight: .medium)
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            ProntoTheme.primaryText(self).withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+    }
+}
+
+private final class FooterGroupButton: NSView {
+    var onClick: (() -> Void)?
+    private let label = NSTextField(labelWithString: "All")
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = "Show a calendar group (⌘1–⌘9)"
+
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        let dots = NSStackView()
+        dots.orientation = .horizontal
+        dots.spacing = 2.5
+        for hex in ["#30D158", "#0A84FF", "#BF5AF2"] {
+            let dot = StyledBoxView()
+            dot.cornerRadius = 3
+            dot.borderWidth = 0
+            dot.fillColor = NSColor(hex: hex)
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            dots.addArrangedSubview(dot)
+        }
+
+        let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)!)
+        chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+
+        stack.addArrangedSubview(dots)
+        stack.addArrangedSubview(label)
+        stack.addArrangedSubview(chevron)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(name: String, scale: CGFloat) {
+        label.stringValue = name
+        label.font = .systemFont(ofSize: 11.5 * min(scale, 1.12), weight: .semibold)
+        label.textColor = ProntoTheme.primaryText(self)
+        label.lineBreakMode = .byTruncatingTail
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            ProntoTheme.primaryText(self).withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+    }
+}
+
+private final class DropReceivingRootView: NSView {
+    var onImageDropped: ((NSImage) -> Void)?
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.tiff, .png, .fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        if let img = NSImage(pasteboard: pb) {
+            onImageDropped?(img)
+            return true
+        }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+           let url = urls.first,
+           let img = NSImage(contentsOf: url) {
+            onImageDropped?(img)
+            return true
+        }
+        return false
+    }
+}
+
+private final class ResizeHandleView: NSView {
+    var onDragStart: (() -> Void)?
+    var onDragDeltaY: ((CGFloat) -> Void)?
+    var onDragEnd: (() -> Void)?
+    private var startMouseY: CGFloat?
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeUpDown)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pill = NSBezierPath(
+            roundedRect: NSRect(x: (bounds.width - 36) * 0.5, y: 4, width: 36, height: 3.5),
+            xRadius: 1.75,
+            yRadius: 1.75
+        )
+        ProntoTheme.secondaryText(self).withAlphaComponent(0.30).setFill()
+        pill.fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        startMouseY = NSEvent.mouseLocation.y
+        onDragStart?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startMouseY else { return }
+        // Dragging downward decreases screen Y in Cocoa -> positive total growth
+        let totalDeltaY = startMouseY - NSEvent.mouseLocation.y
+        onDragDeltaY?(totalDeltaY)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        startMouseY = nil
+        onDragEnd?()
+    }
+}
