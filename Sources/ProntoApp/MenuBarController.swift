@@ -111,7 +111,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         let vc = PopoverViewController(
             vm: viewModel,
-            onOpenSettings: { [weak self] in self?.openSettings() },
+            onOpenSettings: { [weak self] tabIdx in self?.openSettings(tabIndex: tabIdx) },
             onResizeStart: { [weak self] in
                 guard let self else { return }
                 self.resizeStartHeight = self.settings.popoverHeight
@@ -204,7 +204,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     @objc private func menuJoinMeeting() { viewModel.joinMeeting() }
     @objc private func menuRefresh() { Task { await eventKit.refresh(anchorMonth: viewModel.displayedMonth) } }
     @objc private func menuCheckForUpdates() { Task { await UpdateManager.shared.checkForUpdates(userInitiated: true) } }
-    @objc private func menuOpenSettings() { openSettings() }
+    @objc private func menuOpenSettings() { openSettings(tabIndex: 0) }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
     func togglePopover() {
@@ -242,7 +242,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         malloc_zone_pressure_relief(nil, 0)
     }
 
-    func openSettings() {
+    func openSettings(tabIndex: Int = 0) {
         if popover?.isShown == true {
             popover?.performClose(nil)
         }
@@ -260,12 +260,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self?.settingsWindowController = nil
             }
             settingsWindowController = wc
+            wc.selectTab(index: tabIndex)
             Task {
                 eventKit.isPopoverExpanded = true
                 await eventKit.refresh(anchorMonth: viewModel.displayedMonth)
                 wc.reloadAll()
             }
         } else {
+            settingsWindowController?.selectTab(index: tabIndex)
             settingsWindowController?.reloadAll()
         }
         NSApp.activate(ignoringOtherApps: true)

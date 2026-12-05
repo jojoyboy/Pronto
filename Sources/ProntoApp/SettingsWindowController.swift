@@ -37,6 +37,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private let remAccessStatusLabel = NSTextField(labelWithString: "")
     private let contactsAccessStatusLabel = NSTextField(labelWithString: "")
 
+    private let tabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 580, height: 450))
     private var selectedGroupId: UUID?
 
     init(
@@ -69,7 +70,6 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     required init?(coder: NSCoder) { fatalError() }
 
     private func buildTabs() {
-        let tabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 580, height: 450))
         tabView.tabViewType = .topTabsBezelBorder
 
         tabView.addTabViewItem(makeTab(title: "General", view: buildGeneralTab()))
@@ -78,6 +78,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         tabView.addTabViewItem(makeTab(title: "Special Days & Access", view: buildAccessTab()))
 
         window?.contentView = tabView
+    }
+
+    func selectTab(index: Int) {
+        if index >= 0 && index < tabView.numberOfTabViewItems {
+            tabView.selectTabViewItem(at: index)
+        }
     }
 
     private func makeTab(title: String, view: NSView) -> NSTabViewItem {

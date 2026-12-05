@@ -4,7 +4,7 @@ import ProntoCore
 @MainActor
 final class PopoverViewController: NSViewController, NSTextFieldDelegate {
     private let vm: PopoverViewModel
-    private let onOpenSettings: () -> Void
+    private let onOpenSettings: (Int) -> Void
     private let onResizeStart: () -> Void
     private let onResizeDeltaY: (CGFloat) -> Void
     private let onResizeEnd: () -> Void
@@ -42,7 +42,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
 
     init(
         vm: PopoverViewModel,
-        onOpenSettings: @escaping () -> Void,
+        onOpenSettings: @escaping (Int) -> Void,
         onResizeStart: @escaping () -> Void,
         onResizeDeltaY: @escaping (CGFloat) -> Void,
         onResizeEnd: @escaping () -> Void
@@ -420,7 +420,8 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
         calPill.refreshStyle(scale: scale, active: false)
         remPill.refreshStyle(scale: scale, active: false)
         searchPill.refreshStyle(scale: scale, active: vm.isSearchMode)
-        groupPill.configure(name: vm.settings.activeGroup?.name ?? "All", scale: scale)
+        let summary = calendarFilterSummary()
+        groupPill.configure(name: summary.label, dotHexes: summary.dotHexes, scale: scale)
 
         // Confirm delete alert if pending
         if let item = vm.confirmDeleteItem {
@@ -515,16 +516,59 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
+    private func calendarFilterSummary() -> (label: String, dotHexes: [String]) {
+        let allSources = vm.eventKit.calendars + vm.eventKit.reminderLists
+        if let grp = vm.settings.activeGroup {
+            let ids = Set(grp.calendarIds + grp.reminderListIds)
+            let colors = allSources.filter { ids.isEmpty || ids.contains($0.id) }.prefix(3).map(\.colorHex)
+            return (grp.name, colors.isEmpty ? ["#30D158", "#0A84FF", "#BF5AF2"] : Array(colors))
+        }
+        let hidden = vm.settings.hiddenCalendarIds
+        if hidden.isEmpty || allSources.isEmpty {
+            let colors = allSources.prefix(3).map(\.colorHex)
+            return ("All", colors.isEmpty ? ["#30D158", "#0A84FF", "#BF5AF2"] : Array(colors))
+        }
+        let visible = allSources.filter { !hidden.contains($0.id) }
+        if visible.count == 1, let only = visible.first {
+            return (only.title, [only.colorHex])
+        }
+        if visible.isEmpty {
+            return ("None", ["#8E8E93"])
+        }
+        return ("\(visible.count) of \(allSources.count)", Array(visible.prefix(3).map(\.colorHex)))
+    }
+
+    private func isSourceVisible(_ id: String, isEvent: Bool) -> Bool {
+        if let grp = vm.settings.activeGroup {
+            let ids = isEvent ? grp.calendarIds : grp.reminderListIds
+            return ids.isEmpty || ids.contains(id)
+        }
+        return !vm.settings.hiddenCalendarIds.contains(id)
+    }
+
+    private func dotImage(hex: String) -> NSImage {
+        let size = NSSize(width: 10, height: 10)
+        return NSImage(size: size, flipped: false) { rect in
+            NSColor(hex: hex).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+    }
+
     private func showGroupsMenu() {
         let menu = NSMenu()
+        let allSelected = (vm.settings.activeGroupId == nil && vm.settings.hiddenCalendarIds.isEmpty)
         let allItem = NSMenuItem(title: "All Calendars", action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
         allItem.target = self
         allItem.representedObject = nil
-        allItem.state = (vm.settings.activeGroupId == nil) ? .on : .off
+        allItem.state = allSelected ? .on : .off
         menu.addItem(allItem)
 
         if !vm.settings.calendarGroups.isEmpty {
             menu.addItem(.separator())
+            let hdr = NSMenuItem(title: "Groups", action: nil, keyEquivalent: "")
+            hdr.isEnabled = false
+            menu.addItem(hdr)
             for grp in vm.settings.calendarGroups {
                 let label = grp.shortcutDigit.map { "\(grp.name)  ⌘\($0)" } ?? grp.name
                 let mi = NSMenuItem(title: label, action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
@@ -534,6 +578,42 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
                 menu.addItem(mi)
             }
         }
+
+        if !vm.eventKit.calendars.isEmpty {
+            menu.addItem(.separator())
+            let hdr = NSMenuItem(title: "Calendars", action: nil, keyEquivalent: "")
+            hdr.isEnabled = false
+            menu.addItem(hdr)
+            for cal in vm.eventKit.calendars {
+                let mi = NSMenuItem(title: cal.title, action: #selector(toggleCalendarMenuPicked(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = cal.id
+                mi.image = dotImage(hex: cal.colorHex)
+                mi.state = isSourceVisible(cal.id, isEvent: true) ? .on : .off
+                menu.addItem(mi)
+            }
+        }
+
+        if !vm.eventKit.reminderLists.isEmpty {
+            menu.addItem(.separator())
+            let hdr = NSMenuItem(title: "Reminder Lists", action: nil, keyEquivalent: "")
+            hdr.isEnabled = false
+            menu.addItem(hdr)
+            for list in vm.eventKit.reminderLists {
+                let mi = NSMenuItem(title: list.title, action: #selector(toggleCalendarMenuPicked(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = list.id
+                mi.image = dotImage(hex: list.colorHex)
+                mi.state = isSourceVisible(list.id, isEvent: false) ? .on : .off
+                menu.addItem(mi)
+            }
+        }
+
+        menu.addItem(.separator())
+        let manage = NSMenuItem(title: "Manage Groups…", action: #selector(manageGroupsClicked), keyEquivalent: "")
+        manage.target = self
+        menu.addItem(manage)
+
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: groupPill.bounds.height + 6), in: groupPill)
     }
 
@@ -542,8 +622,37 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
             vm.settings.activeGroupId = uuid
         } else {
             vm.settings.activeGroupId = nil
+            vm.settings.hiddenCalendarIds = []
         }
         refreshAll()
+    }
+
+    @objc private func toggleCalendarMenuPicked(_ sender: NSMenuItem) {
+        guard let calId = sender.representedObject as? String else { return }
+        // If a group was active, convert its filter into individual hiddenCalendarIds before toggling
+        if let grp = vm.settings.activeGroup {
+            var hidden = Set<String>()
+            for c in vm.eventKit.calendars where !grp.calendarIds.isEmpty && !grp.calendarIds.contains(c.id) {
+                hidden.insert(c.id)
+            }
+            for r in vm.eventKit.reminderLists where !grp.reminderListIds.isEmpty && !grp.reminderListIds.contains(r.id) {
+                hidden.insert(r.id)
+            }
+            vm.settings.activeGroupId = nil
+            vm.settings.hiddenCalendarIds = hidden
+        }
+        var updated = vm.settings.hiddenCalendarIds
+        if updated.contains(calId) {
+            updated.remove(calId)
+        } else {
+            updated.insert(calId)
+        }
+        vm.settings.hiddenCalendarIds = updated
+        refreshAll()
+    }
+
+    @objc private func manageGroupsClicked() {
+        onOpenSettings(1)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -582,7 +691,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
         if vm.isSearchMode { focusSearch() } else { refreshAll() }
     }
 
-    @objc private func settingsClicked() { onOpenSettings() }
+    @objc private func settingsClicked() { onOpenSettings(0) }
 }
 
 private final class FooterActionButton: NSView {
@@ -640,6 +749,7 @@ private final class FooterActionButton: NSView {
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }
     override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
@@ -655,6 +765,7 @@ private final class FooterActionButton: NSView {
 private final class FooterGroupButton: NSView {
     var onClick: (() -> Void)?
     private let label = NSTextField(labelWithString: "All")
+    private let dots = NSStackView()
     private var isHovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
@@ -663,7 +774,7 @@ private final class FooterGroupButton: NSView {
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        toolTip = "Show a calendar group (⌘1–⌘9)"
+        toolTip = "Choose calendars or groups (⌘1–⌘9)"
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -672,19 +783,8 @@ private final class FooterGroupButton: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
-        let dots = NSStackView()
         dots.orientation = .horizontal
         dots.spacing = 2.5
-        for hex in ["#30D158", "#0A84FF", "#BF5AF2"] {
-            let dot = StyledBoxView()
-            dot.cornerRadius = 3
-            dot.borderWidth = 0
-            dot.fillColor = NSColor(hex: hex)
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
-            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
-            dots.addArrangedSubview(dot)
-        }
 
         let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)!)
         chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
@@ -704,7 +804,18 @@ private final class FooterGroupButton: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(name: String, scale: CGFloat) {
+    func configure(name: String, dotHexes: [String], scale: CGFloat) {
+        dots.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for hex in dotHexes.prefix(3) {
+            let dot = StyledBoxView()
+            dot.cornerRadius = 3
+            dot.borderWidth = 0
+            dot.fillColor = NSColor(hex: hex)
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            dots.addArrangedSubview(dot)
+        }
         label.stringValue = name
         label.font = .systemFont(ofSize: 11.5 * min(scale, 1.12), weight: .semibold)
         label.textColor = ProntoTheme.primaryText(self)
@@ -721,6 +832,7 @@ private final class FooterGroupButton: NSView {
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }
     override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }

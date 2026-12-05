@@ -254,16 +254,21 @@ final class EventKitManager {
     // MARK: - Filtered Queries
 
     func filteredItems(respectingGroup: Bool = true) -> [CalendarItem] {
-        guard respectingGroup, let group = settings.activeGroup else {
-            return allItems
+        guard respectingGroup else { return allItems }
+        if let group = settings.activeGroup {
+            return allItems.filter { item in
+                if item.isSpecialDay || item.isBirthday { return true }
+                if item.kind == .event {
+                    return group.calendarIds.isEmpty || group.calendarIds.contains(item.calendarId)
+                } else {
+                    return group.reminderListIds.isEmpty || group.reminderListIds.contains(item.calendarId)
+                }
+            }
         }
+        guard !settings.hiddenCalendarIds.isEmpty else { return allItems }
         return allItems.filter { item in
             if item.isSpecialDay || item.isBirthday { return true }
-            if item.kind == .event {
-                return group.calendarIds.isEmpty || group.calendarIds.contains(item.calendarId)
-            } else {
-                return group.reminderListIds.isEmpty || group.reminderListIds.contains(item.calendarId)
-            }
+            return !settings.hiddenCalendarIds.contains(item.calendarId)
         }
     }
 

@@ -79,6 +79,7 @@ final class AppSettings {
     var showEmptyDayQuotes: Bool { didSet { save() } }
     var calendarGroups: [CalendarGroup] { didSet { save() } }
     var activeGroupId: UUID? { didSet { save() } }
+    var hiddenCalendarIds: Set<String> { didSet { save() } }
     var globalJoinShortcutEnabled: Bool { didSet { save() } }
     var autoCheckForUpdates: Bool { didSet { save() } }
 
@@ -95,6 +96,7 @@ final class AppSettings {
         var showEmptyDayQuotes: Bool
         var calendarGroups: [CalendarGroup]
         var activeGroupId: UUID?
+        var hiddenCalendarIds: [String]?
         var globalJoinShortcutEnabled: Bool
         var autoCheckForUpdates: Bool?
     }
@@ -116,6 +118,7 @@ final class AppSettings {
             self.showEmptyDayQuotes = decoded.showEmptyDayQuotes
             self.calendarGroups = decoded.calendarGroups
             self.activeGroupId = decoded.activeGroupId
+            self.hiddenCalendarIds = Set(decoded.hiddenCalendarIds ?? [])
             self.globalJoinShortcutEnabled = decoded.globalJoinShortcutEnabled
             self.autoCheckForUpdates = decoded.autoCheckForUpdates ?? true
         } else {
@@ -131,6 +134,7 @@ final class AppSettings {
             self.showEmptyDayQuotes = true
             self.calendarGroups = []
             self.activeGroupId = nil
+            self.hiddenCalendarIds = []
             self.globalJoinShortcutEnabled = true
             self.autoCheckForUpdates = true
         }
@@ -179,6 +183,7 @@ final class AppSettings {
             showEmptyDayQuotes: showEmptyDayQuotes,
             calendarGroups: calendarGroups,
             activeGroupId: activeGroupId,
+            hiddenCalendarIds: Array(hiddenCalendarIds),
             globalJoinShortcutEnabled: globalJoinShortcutEnabled,
             autoCheckForUpdates: autoCheckForUpdates
         )
