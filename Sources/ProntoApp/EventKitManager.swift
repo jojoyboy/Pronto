@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import EventKit
 import Foundation
 import ProntoCore
@@ -187,7 +188,7 @@ final class EventKitManager {
             }
         }
 
-        if hasReminderAccess {
+        if isPopoverExpanded && hasReminderAccess {
             let ekLists = store.calendars(for: .reminder)
             reminderLists = ekLists.map { list in
                 CalendarSourceInfo(
@@ -207,7 +208,8 @@ final class EventKitManager {
             }
         }
 
-        if isPopoverExpanded && settings.showBirthdays {
+        let hasBuiltInBirthdayCal = store.calendars(for: .event).contains { $0.type == .birthday }
+        if isPopoverExpanded && settings.showBirthdays && !hasBuiltInBirthdayCal {
             let contactBirthdays = contactsService.birthdays(in: rangeStart, to: rangeEnd, calendar: cal)
             for bday in contactBirthdays {
                 let alreadyExists = collected.contains {
@@ -246,6 +248,7 @@ final class EventKitManager {
             guard item.kind == .event && !item.isSpecialDay && !item.isBirthday else { return false }
             return item.endDate >= minDate && item.startDate <= maxDate
         }
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     // MARK: - Filtered Queries
@@ -874,22 +877,20 @@ final class EventKitManager {
     // MARK: - EventKit Helpers
 
     private func fetchReminders(in calendars: [EKCalendar], from start: Date, to end: Date) async -> [EKReminder] {
-        await withCheckedContinuation { continuation in
-            let predicate = store.predicateForReminders(in: calendars)
-            store.fetchReminders(matching: predicate) { reminders in
-                let filtered = (reminders ?? []).filter { rem in
-                    if !rem.isCompleted { return true }
-                    if let due = rem.dueDateComponents?.date {
-                        return due >= start && due <= end
-                    }
-                    if let comp = rem.completionDate {
-                        return comp >= start && comp <= end
-                    }
-                    return false
-                }
-                continuation.resume(returning: filtered)
+        // Fetch only incomplete reminders + reminders completed within the visible window (never entire history)
+        let incomplete: [EKReminder] = await withCheckedContinuation { continuation in
+            let pred = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: calendars)
+            store.fetchReminders(matching: pred) { reminders in
+                continuation.resume(returning: reminders ?? [])
             }
         }
+        let completed: [EKReminder] = await withCheckedContinuation { continuation in
+            let pred = store.predicateForCompletedReminders(withCompletionDateStarting: start, ending: end, calendars: calendars)
+            store.fetchReminders(matching: pred) { reminders in
+                continuation.resume(returning: reminders ?? [])
+            }
+        }
+        return incomplete + completed
     }
 
     private func convert(_ ev: EKEvent) -> CalendarItem {

@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ProntoCore
 
 private final class StatusButtonDropView: NSView {
@@ -238,6 +239,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popoverVC = nil
         popover = nil
         eventKit.trimToMenuBarWindow()
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     func openSettings() {
