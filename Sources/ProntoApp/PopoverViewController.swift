@@ -1,8 +1,9 @@
 import AppKit
+import Darwin
 import ProntoCore
 
 @MainActor
-final class PopoverViewController: NSViewController, NSTextFieldDelegate {
+final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopoverDelegate {
     private let vm: PopoverViewModel
     private let onOpenSettings: (Int) -> Void
     private let onResizeStart: () -> Void
@@ -39,6 +40,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
 
     private var itemsObserver: NSObjectProtocol?
     private var refreshObserver: NSObjectProtocol?
+    private var filterPopover: NSPopover?
 
     init(
         vm: PopoverViewModel,
@@ -267,7 +269,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
         calPill.onClick = { [weak self] in self?.openCalendarClicked() }
         remPill.onClick = { [weak self] in self?.openRemindersClicked() }
         searchPill.onClick = { [weak self] in self?.toggleSearchClicked() }
-        groupPill.onClick = { [weak self] in self?.showGroupsMenu() }
+        groupPill.onClick = { [weak self] in self?.toggleFilterPopover() }
 
         let sep = NSView()
         sep.wantsLayer = true
@@ -538,121 +540,35 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
         return ("\(visible.count) of \(allSources.count)", Array(visible.prefix(3).map(\.colorHex)))
     }
 
-    private func isSourceVisible(_ id: String, isEvent: Bool) -> Bool {
-        if let grp = vm.settings.activeGroup {
-            let ids = isEvent ? grp.calendarIds : grp.reminderListIds
-            return ids.isEmpty || ids.contains(id)
+    private func toggleFilterPopover() {
+        if let pop = filterPopover, pop.isShown {
+            pop.performClose(nil)
+            return
         }
-        return !vm.settings.hiddenCalendarIds.contains(id)
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.delegate = self
+        let vc = CalendarFilterViewController(
+            vm: vm,
+            onChange: { [weak self] in self?.refreshAll() },
+            onManageGroups: { [weak self] in
+                self?.filterPopover?.performClose(nil)
+                self?.onOpenSettings(1)
+            },
+            onClose: { [weak self] in
+                self?.filterPopover?.performClose(nil)
+            }
+        )
+        pop.contentViewController = vc
+        pop.show(relativeTo: groupPill.bounds, of: groupPill, preferredEdge: .maxY)
+        filterPopover = pop
     }
 
-    private func dotImage(hex: String) -> NSImage {
-        let size = NSSize(width: 10, height: 10)
-        return NSImage(size: size, flipped: false) { rect in
-            NSColor(hex: hex).setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
-            return true
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === filterPopover {
+            filterPopover = nil
+            malloc_zone_pressure_relief(nil, 0)
         }
-    }
-
-    private func showGroupsMenu() {
-        let menu = NSMenu()
-        let allSelected = (vm.settings.activeGroupId == nil && vm.settings.hiddenCalendarIds.isEmpty)
-        let allItem = NSMenuItem(title: "All Calendars", action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
-        allItem.target = self
-        allItem.representedObject = nil
-        allItem.state = allSelected ? .on : .off
-        menu.addItem(allItem)
-
-        if !vm.settings.calendarGroups.isEmpty {
-            menu.addItem(.separator())
-            let hdr = NSMenuItem(title: "Groups", action: nil, keyEquivalent: "")
-            hdr.isEnabled = false
-            menu.addItem(hdr)
-            for grp in vm.settings.calendarGroups {
-                let label = grp.shortcutDigit.map { "\(grp.name)  ⌘\($0)" } ?? grp.name
-                let mi = NSMenuItem(title: label, action: #selector(groupMenuPicked(_:)), keyEquivalent: "")
-                mi.target = self
-                mi.representedObject = grp.id.uuidString
-                mi.state = (vm.settings.activeGroupId == grp.id) ? .on : .off
-                menu.addItem(mi)
-            }
-        }
-
-        if !vm.eventKit.calendars.isEmpty {
-            menu.addItem(.separator())
-            let hdr = NSMenuItem(title: "Calendars", action: nil, keyEquivalent: "")
-            hdr.isEnabled = false
-            menu.addItem(hdr)
-            for cal in vm.eventKit.calendars {
-                let mi = NSMenuItem(title: cal.title, action: #selector(toggleCalendarMenuPicked(_:)), keyEquivalent: "")
-                mi.target = self
-                mi.representedObject = cal.id
-                mi.image = dotImage(hex: cal.colorHex)
-                mi.state = isSourceVisible(cal.id, isEvent: true) ? .on : .off
-                menu.addItem(mi)
-            }
-        }
-
-        if !vm.eventKit.reminderLists.isEmpty {
-            menu.addItem(.separator())
-            let hdr = NSMenuItem(title: "Reminder Lists", action: nil, keyEquivalent: "")
-            hdr.isEnabled = false
-            menu.addItem(hdr)
-            for list in vm.eventKit.reminderLists {
-                let mi = NSMenuItem(title: list.title, action: #selector(toggleCalendarMenuPicked(_:)), keyEquivalent: "")
-                mi.target = self
-                mi.representedObject = list.id
-                mi.image = dotImage(hex: list.colorHex)
-                mi.state = isSourceVisible(list.id, isEvent: false) ? .on : .off
-                menu.addItem(mi)
-            }
-        }
-
-        menu.addItem(.separator())
-        let manage = NSMenuItem(title: "Manage Groups…", action: #selector(manageGroupsClicked), keyEquivalent: "")
-        manage.target = self
-        menu.addItem(manage)
-
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: groupPill.bounds.height + 6), in: groupPill)
-    }
-
-    @objc private func groupMenuPicked(_ sender: NSMenuItem) {
-        if let idStr = sender.representedObject as? String, let uuid = UUID(uuidString: idStr) {
-            vm.settings.activeGroupId = uuid
-        } else {
-            vm.settings.activeGroupId = nil
-            vm.settings.hiddenCalendarIds = []
-        }
-        refreshAll()
-    }
-
-    @objc private func toggleCalendarMenuPicked(_ sender: NSMenuItem) {
-        guard let calId = sender.representedObject as? String else { return }
-        // If a group was active, convert its filter into individual hiddenCalendarIds before toggling
-        if let grp = vm.settings.activeGroup {
-            var hidden = Set<String>()
-            for c in vm.eventKit.calendars where !grp.calendarIds.isEmpty && !grp.calendarIds.contains(c.id) {
-                hidden.insert(c.id)
-            }
-            for r in vm.eventKit.reminderLists where !grp.reminderListIds.isEmpty && !grp.reminderListIds.contains(r.id) {
-                hidden.insert(r.id)
-            }
-            vm.settings.activeGroupId = nil
-            vm.settings.hiddenCalendarIds = hidden
-        }
-        var updated = vm.settings.hiddenCalendarIds
-        if updated.contains(calId) {
-            updated.remove(calId)
-        } else {
-            updated.insert(calId)
-        }
-        vm.settings.hiddenCalendarIds = updated
-        refreshAll()
-    }
-
-    @objc private func manageGroupsClicked() {
-        onOpenSettings(1)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -774,7 +690,7 @@ private final class FooterGroupButton: NSView {
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        toolTip = "Choose calendars or groups (⌘1–⌘9)"
+        toolTip = "Select or deselect calendars, reminders & groups"
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -911,5 +827,422 @@ private final class ResizeHandleView: NSView {
     override func mouseUp(with event: NSEvent) {
         startMouseY = nil
         onDragEnd?()
+    }
+}
+
+@MainActor
+private final class CalendarFilterViewController: NSViewController {
+    private let vm: PopoverViewModel
+    private let onChange: () -> Void
+    private let onManageGroups: () -> Void
+    private let onClose: () -> Void
+
+    private var sourceRows: [(id: String, isEvent: Bool, row: FilterSourceRow)] = []
+    private var groupButtons: [(id: UUID, button: PillButton)] = []
+    private var specialDaysButton: NSButton?
+    private var birthdaysButton: NSButton?
+
+    init(
+        vm: PopoverViewModel,
+        onChange: @escaping () -> Void,
+        onManageGroups: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.vm = vm
+        self.onChange = onChange
+        self.onManageGroups = onManageGroups
+        self.onClose = onClose
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var allCalendarIds: [String] { vm.eventKit.calendars.map(\.id) }
+    private var allReminderListIds: [String] { vm.eventKit.reminderLists.map(\.id) }
+
+    override func loadView() {
+        let root = FlippedView()
+        let contentStack = NSStackView()
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(contentStack)
+
+        // Header bar with All / None quick buttons
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+        let titleLbl = NSTextField(labelWithString: "Calendars & Lists")
+        titleLbl.font = .systemFont(ofSize: 12, weight: .bold)
+
+        let allBtn = PillButton(title: "All", font: .systemFont(ofSize: 10.5, weight: .semibold), horizontalPadding: 8, verticalPadding: 3)
+        allBtn.onClick = { [weak self] in self?.selectAll() }
+
+        let noneBtn = PillButton(title: "None", font: .systemFont(ofSize: 10.5, weight: .semibold), horizontalPadding: 8, verticalPadding: 3)
+        noneBtn.onClick = { [weak self] in self?.selectNone() }
+
+        header.addArrangedSubview(titleLbl)
+        header.addArrangedSubview(NSView())
+        header.addArrangedSubview(allBtn)
+        header.addArrangedSubview(noneBtn)
+        contentStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        // Optional Calendar Groups quick pills
+        if !vm.settings.calendarGroups.isEmpty {
+            let groupRow = NSStackView()
+            groupRow.orientation = .horizontal
+            groupRow.alignment = .centerY
+            groupRow.spacing = 5
+            let gLabel = NSTextField(labelWithString: "Groups")
+            gLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            gLabel.textColor = .secondaryLabelColor
+            groupRow.addArrangedSubview(gLabel)
+
+            let pillsScroll = NSScrollView()
+            pillsScroll.drawsBackground = false
+            pillsScroll.borderType = .noBorder
+            pillsScroll.hasHorizontalScroller = false
+            pillsScroll.translatesAutoresizingMaskIntoConstraints = false
+            let pillsDoc = NSStackView()
+            pillsDoc.orientation = .horizontal
+            pillsDoc.spacing = 5
+            pillsDoc.translatesAutoresizingMaskIntoConstraints = false
+            for grp in vm.settings.calendarGroups {
+                let caption = grp.shortcutDigit.map { "\(grp.name) ⌘\($0)" } ?? grp.name
+                let btn = PillButton(title: caption, font: .systemFont(ofSize: 10.5, weight: .semibold), horizontalPadding: 8, verticalPadding: 3)
+                btn.onClick = { [weak self] in self?.toggleGroup(grp.id) }
+                pillsDoc.addArrangedSubview(btn)
+                groupButtons.append((grp.id, btn))
+            }
+            pillsScroll.documentView = pillsDoc
+            pillsScroll.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            NSLayoutConstraint.activate([
+                pillsDoc.topAnchor.constraint(equalTo: pillsScroll.contentView.topAnchor),
+                pillsDoc.bottomAnchor.constraint(equalTo: pillsScroll.contentView.bottomAnchor),
+                pillsDoc.leadingAnchor.constraint(equalTo: pillsScroll.contentView.leadingAnchor)
+            ])
+            groupRow.addArrangedSubview(pillsScroll)
+            contentStack.addArrangedSubview(groupRow)
+            groupRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        }
+
+        // Scrollable sources checklist
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        let listStack = NSStackView()
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 4
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(listStack)
+        scroll.documentView = doc
+
+        NSLayoutConstraint.activate([
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            listStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 2),
+            listStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            listStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -2)
+        ])
+
+        if !vm.eventKit.calendars.isEmpty {
+            listStack.addArrangedSubview(makeSectionHeader("Calendars"))
+            for cal in vm.eventKit.calendars {
+                let row = makeSourceRow(cal, isEvent: true)
+                listStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                sourceRows.append((cal.id, true, row))
+            }
+        }
+
+        if !vm.eventKit.reminderLists.isEmpty {
+            listStack.addArrangedSubview(makeSectionHeader("Reminder Lists", topGap: vm.eventKit.calendars.isEmpty ? 0 : 6))
+            for list in vm.eventKit.reminderLists {
+                let row = makeSourceRow(list, isEvent: false)
+                listStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                sourceRows.append((list.id, false, row))
+            }
+        }
+
+        listStack.addArrangedSubview(makeSectionHeader("Other", topGap: 6))
+        let specialCb = NSButton(checkboxWithTitle: "Special Days (solstices, DST)", target: self, action: #selector(extraToggled(_:)))
+        specialCb.font = .systemFont(ofSize: 11.5)
+        specialDaysButton = specialCb
+        listStack.addArrangedSubview(specialCb)
+
+        let hasBuiltInBirthday = vm.eventKit.calendars.contains {
+            $0.title.caseInsensitiveCompare("Birthdays") == .orderedSame
+        }
+        if !hasBuiltInBirthday {
+            let bdayCb = NSButton(checkboxWithTitle: "Birthdays (from Contacts)", target: self, action: #selector(extraToggled(_:)))
+            bdayCb.font = .systemFont(ofSize: 11.5)
+            birthdaysButton = bdayCb
+            listStack.addArrangedSubview(bdayCb)
+        }
+
+        // Compute compact content height capped at 260pt so small lists fit tightly and large lists scroll
+        doc.layoutSubtreeIfNeeded()
+        let naturalHeight = listStack.fittingSize.height + 6
+        let scrollHeight = min(max(naturalHeight, 72), 260)
+        scroll.heightAnchor.constraint(equalToConstant: scrollHeight).isActive = true
+
+        contentStack.addArrangedSubview(scroll)
+        scroll.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        let div = HairlineDivider()
+        contentStack.addArrangedSubview(div)
+        div.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        let footer = NSStackView()
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        let manageBtn = NSButton(title: "Manage Groups…", target: self, action: #selector(manageClicked))
+        manageBtn.bezelStyle = .rounded
+        manageBtn.controlSize = .small
+        let doneBtn = PillButton(title: "Done", font: .systemFont(ofSize: 11, weight: .semibold), horizontalPadding: 10, verticalPadding: 3)
+        doneBtn.fillColor = ProntoTheme.accent
+        doneBtn.textColor = .white
+        doneBtn.onClick = { [weak self] in self?.onClose() }
+        footer.addArrangedSubview(manageBtn)
+        footer.addArrangedSubview(NSView())
+        footer.addArrangedSubview(doneBtn)
+        contentStack.addArrangedSubview(footer)
+        footer.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 276),
+            contentStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            contentStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            contentStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
+        ])
+
+        syncControlStates()
+        self.view = root
+    }
+
+    private func makeSectionHeader(_ title: String, topGap: CGFloat = 0) -> NSView {
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        lbl.textColor = .secondaryLabelColor
+        guard topGap > 0 else { return lbl }
+        let wrap = FlippedView()
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(lbl)
+        NSLayoutConstraint.activate([
+            lbl.topAnchor.constraint(equalTo: wrap.topAnchor, constant: topGap),
+            lbl.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+            lbl.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            lbl.trailingAnchor.constraint(equalTo: wrap.trailingAnchor)
+        ])
+        return wrap
+    }
+
+    private func makeSourceRow(_ info: CalendarSourceInfo, isEvent: Bool) -> FilterSourceRow {
+        FilterSourceRow(
+            info: info,
+            onToggle: { [weak self] visible in
+                guard let self else { return }
+                self.vm.settings.setSourceVisible(
+                    id: info.id,
+                    visible: visible,
+                    allCalendarIds: self.allCalendarIds,
+                    allReminderListIds: self.allReminderListIds
+                )
+                self.syncControlStates()
+                self.onChange()
+            },
+            onOnly: { [weak self] in
+                guard let self else { return }
+                self.vm.settings.isolateSource(
+                    id: info.id,
+                    allCalendarIds: self.allCalendarIds,
+                    allReminderListIds: self.allReminderListIds
+                )
+                self.syncControlStates()
+                self.onChange()
+            }
+        )
+    }
+
+    private func syncControlStates() {
+        for entry in sourceRows {
+            let visible = vm.settings.isSourceVisible(id: entry.id, isEvent: entry.isEvent)
+            entry.row.setChecked(visible)
+        }
+        specialDaysButton?.state = vm.settings.showSpecialDays ? .on : .off
+        birthdaysButton?.state = vm.settings.showBirthdays ? .on : .off
+        for (gid, btn) in groupButtons {
+            let active = (vm.settings.activeGroupId == gid)
+            btn.fillColor = active ? ProntoTheme.accent : ProntoTheme.primaryText(view).withAlphaComponent(0.08)
+            btn.textColor = active ? .white : ProntoTheme.primaryText(view)
+        }
+    }
+
+    private func selectAll() {
+        let neededRefresh = !vm.settings.showSpecialDays || !vm.settings.showBirthdays
+        vm.settings.showAllSources()
+        vm.settings.showSpecialDays = true
+        vm.settings.showBirthdays = true
+        syncControlStates()
+        onChange()
+        if neededRefresh {
+            refreshEventKitAsync()
+        }
+    }
+
+    private func selectNone() {
+        vm.settings.hideAllSources(allCalendarIds: allCalendarIds, allReminderListIds: allReminderListIds)
+        vm.settings.showSpecialDays = false
+        vm.settings.showBirthdays = false
+        syncControlStates()
+        onChange()
+    }
+
+    private func toggleGroup(_ id: UUID) {
+        if vm.settings.activeGroupId == id {
+            vm.settings.activeGroupId = nil
+        } else {
+            vm.settings.activeGroupId = id
+        }
+        syncControlStates()
+        onChange()
+    }
+
+    @objc private func extraToggled(_ sender: NSButton) {
+        var needsRefresh = false
+        if sender === specialDaysButton {
+            let next = (sender.state == .on)
+            vm.settings.showSpecialDays = next
+            needsRefresh = next
+        } else if sender === birthdaysButton {
+            let next = (sender.state == .on)
+            vm.settings.showBirthdays = next
+            needsRefresh = next
+        }
+        syncControlStates()
+        onChange()
+        if needsRefresh {
+            refreshEventKitAsync()
+        }
+    }
+
+    private func refreshEventKitAsync() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.vm.eventKit.refresh(anchorMonth: self.vm.displayedMonth)
+            self.onChange()
+        }
+    }
+
+    @objc private func manageClicked() {
+        onManageGroups()
+    }
+}
+
+private final class FilterSourceRow: NSView {
+    private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let dot = StyledBoxView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let onlyButton = PillButton(title: "Only", font: .systemFont(ofSize: 9.5, weight: .semibold), horizontalPadding: 6, verticalPadding: 1.5)
+    private let onToggle: (Bool) -> Void
+    private var isHovered = false {
+        didSet {
+            onlyButton.alphaValue = isHovered ? 1.0 : 0.45
+            needsDisplay = true
+        }
+    }
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    init(info: CalendarSourceInfo, onToggle: @escaping (Bool) -> Void, onOnly: @escaping () -> Void) {
+        self.onToggle = onToggle
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = "\(info.title) (\(info.accountTitle))"
+
+        checkbox.target = self
+        checkbox.action = #selector(checkboxChanged)
+        checkbox.controlSize = .small
+        checkbox.setContentHuggingPriority(.required, for: .horizontal)
+
+        dot.cornerRadius = 4
+        dot.borderWidth = 0
+        dot.fillColor = NSColor(hex: info.colorHex)
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+
+        titleLabel.stringValue = info.title
+        titleLabel.font = .systemFont(ofSize: 11.5)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        onlyButton.alphaValue = 0.45
+        onlyButton.onClick = onOnly
+
+        let stack = NSStackView(views: [checkbox, dot, titleLabel, NSView(), onlyButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setChecked(_ checked: Bool) {
+        checkbox.state = checked ? .on : .off
+    }
+
+    @objc private func checkboxChanged() {
+        onToggle(checkbox.state == .on)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let onlyRect = onlyButton.convert(onlyButton.bounds, to: self)
+        guard bounds.contains(pt), !onlyRect.contains(pt) else { return }
+        let next = (checkbox.state != .on)
+        checkbox.state = next ? .on : .off
+        onToggle(next)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            ProntoTheme.primaryText(self).withAlphaComponent(0.06).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
     }
 }

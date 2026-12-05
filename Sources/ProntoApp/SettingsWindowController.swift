@@ -17,7 +17,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private let globalJoinCheckbox = NSButton(checkboxWithTitle: "Enable global Join Meeting shortcut (⌥⌘J)", target: nil, action: nil)
     private let autoUpdateCheckbox = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
 
-    // Groups tab
+    // Groups & visible calendars tab
+    private let visibleCalsStack = NSStackView()
+    private let activeFilterHint = NSTextField(labelWithString: "")
     private let groupsPopup = NSPopUpButton()
     private let newGroupField = NSTextField()
     private let groupShortcutPopup = NSPopUpButton()
@@ -233,15 +235,53 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
+
+        // 1) Direct Visible Calendars & Reminder Lists checklist
+        let visHeader = NSStackView()
+        visHeader.orientation = .horizontal
+        visHeader.alignment = .centerY
+        visHeader.spacing = 8
+        let visTitle = NSTextField(labelWithString: "Visible Calendars & Lists")
+        visTitle.font = .systemFont(ofSize: 12.5, weight: .bold)
+        activeFilterHint.font = .systemFont(ofSize: 10.5)
+        activeFilterHint.textColor = .secondaryLabelColor
+        let selectAllBtn = NSButton(title: "Select All", target: self, action: #selector(selectAllVisibleClicked))
+        selectAllBtn.bezelStyle = .rounded
+        selectAllBtn.controlSize = .small
+        let deselectAllBtn = NSButton(title: "Deselect All", target: self, action: #selector(deselectAllVisibleClicked))
+        deselectAllBtn.bezelStyle = .rounded
+        deselectAllBtn.controlSize = .small
+        visHeader.addArrangedSubview(visTitle)
+        visHeader.addArrangedSubview(activeFilterHint)
+        visHeader.addArrangedSubview(NSView())
+        visHeader.addArrangedSubview(selectAllBtn)
+        visHeader.addArrangedSubview(deselectAllBtn)
+        stack.addArrangedSubview(visHeader)
+        visHeader.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let visibleScroll = makeChecklistScroll(containing: visibleCalsStack)
+        stack.addArrangedSubview(visibleScroll)
+        visibleScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        visibleScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+
+        let sep = NSBox()
+        sep.boxType = .separator
+        stack.addArrangedSubview(sep)
+        sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        // 2) Calendar Groups (⌘1–⌘9)
+        let grpHeader = NSTextField(labelWithString: "Calendar Groups (⌘1–⌘9)")
+        grpHeader.font = .systemFont(ofSize: 12.5, weight: .bold)
+        stack.addArrangedSubview(grpHeader)
 
         // Create group bar
         let createRow = NSStackView()
@@ -274,31 +314,95 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         stack.addArrangedSubview(selectRow)
         selectRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
+        let scroll = makeChecklistScroll(containing: groupCalsStack)
+        stack.addArrangedSubview(scroll)
+        scroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 115).isActive = true
+        visibleScroll.heightAnchor.constraint(equalTo: scroll.heightAnchor, multiplier: 1.15).isActive = true
+
+        return root
+    }
+
+    private func makeChecklistScroll(containing contentStack: NSStackView) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
         let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
-        groupCalsStack.orientation = .vertical
-        groupCalsStack.alignment = .leading
-        groupCalsStack.spacing = 6
-        groupCalsStack.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(groupCalsStack)
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 5
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(contentStack)
         scroll.documentView = doc
-        stack.addArrangedSubview(scroll)
-        scroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 230).isActive = true
-
         NSLayoutConstraint.activate([
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            groupCalsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 8),
-            groupCalsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 10),
-            groupCalsStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -10),
-            groupCalsStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -8)
+            contentStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 8),
+            contentStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -10),
+            contentStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -8)
         ])
+        return scroll
+    }
 
-        return root
+    @objc private func selectAllVisibleClicked() {
+        let needsRefresh = !settings.showSpecialDays || !settings.showBirthdays
+        settings.showAllSources()
+        settings.showSpecialDays = true
+        settings.showBirthdays = true
+        reloadGroupsTab()
+        reloadAccessTab()
+        notifyVisibleSourcesChanged(needsEventKitRefresh: needsRefresh)
+    }
+
+    @objc private func deselectAllVisibleClicked() {
+        settings.hideAllSources(
+            allCalendarIds: eventKit.calendars.map(\.id),
+            allReminderListIds: eventKit.reminderLists.map(\.id)
+        )
+        settings.showSpecialDays = false
+        settings.showBirthdays = false
+        reloadGroupsTab()
+        reloadAccessTab()
+        NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+    }
+
+    @objc private func visibleSourceToggled(_ sender: NSButton) {
+        guard let sourceId = sender.identifier?.rawValue else { return }
+        settings.setSourceVisible(
+            id: sourceId,
+            visible: sender.state == .on,
+            allCalendarIds: eventKit.calendars.map(\.id),
+            allReminderListIds: eventKit.reminderLists.map(\.id)
+        )
+        reloadGroupsTab()
+        NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+    }
+
+    @objc private func visibleExtraToggled(_ sender: NSButton) {
+        let on = (sender.state == .on)
+        switch sender.identifier?.rawValue {
+        case "extra:special":
+            settings.showSpecialDays = on
+        case "extra:birthdays":
+            settings.showBirthdays = on
+        default:
+            return
+        }
+        reloadAccessTab()
+        notifyVisibleSourcesChanged(needsEventKitRefresh: on)
+    }
+
+    private func notifyVisibleSourcesChanged(needsEventKitRefresh: Bool) {
+        if needsEventKitRefresh {
+            Task {
+                await eventKit.refresh(anchorMonth: Date())
+                NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+            }
+        } else {
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+        }
     }
 
     @objc private func createGroupClicked() {
@@ -548,6 +652,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         settings.showSpecialDays = (specialDaysCheckbox.state == .on)
         settings.showBirthdays = (birthdaysCheckbox.state == .on)
         settings.showEmptyDayQuotes = (quotesCheckbox.state == .on)
+        reloadGroupsTab()
         Task {
             await eventKit.refresh(anchorMonth: Date())
             NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
@@ -592,6 +697,66 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     }
 
     private func reloadGroupsTab() {
+        // Reload Visible Calendars & Reminder Lists checklist
+        if let activeGrp = settings.activeGroup {
+            activeFilterHint.stringValue = "(\(activeGrp.name) active)"
+        } else {
+            activeFilterHint.stringValue = ""
+        }
+        visibleCalsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        if eventKit.calendars.isEmpty && eventKit.reminderLists.isEmpty {
+            let empty = NSTextField(labelWithString: "Grant Calendar or Reminders access to customize individual sources.")
+            empty.textColor = .secondaryLabelColor
+            visibleCalsStack.addArrangedSubview(empty)
+        } else {
+            if !eventKit.calendars.isEmpty {
+                let hdr = NSTextField(labelWithString: "Calendars")
+                hdr.font = .systemFont(ofSize: 11, weight: .bold)
+                visibleCalsStack.addArrangedSubview(hdr)
+                for cal in eventKit.calendars {
+                    visibleCalsStack.addArrangedSubview(makeColoredCheckboxRow(
+                        title: "\(cal.title) (\(cal.accountTitle))",
+                        colorHex: cal.colorHex,
+                        identifier: cal.id,
+                        checked: settings.isSourceVisible(id: cal.id, isEvent: true),
+                        action: #selector(visibleSourceToggled(_:))
+                    ))
+                }
+            }
+            if !eventKit.reminderLists.isEmpty {
+                let hdr = NSTextField(labelWithString: "Reminder Lists")
+                hdr.font = .systemFont(ofSize: 11, weight: .bold)
+                visibleCalsStack.addArrangedSubview(hdr)
+                for list in eventKit.reminderLists {
+                    visibleCalsStack.addArrangedSubview(makeColoredCheckboxRow(
+                        title: list.title,
+                        colorHex: list.colorHex,
+                        identifier: list.id,
+                        checked: settings.isSourceVisible(id: list.id, isEvent: false),
+                        action: #selector(visibleSourceToggled(_:))
+                    ))
+                }
+            }
+            let otherHdr = NSTextField(labelWithString: "Other")
+            otherHdr.font = .systemFont(ofSize: 11, weight: .bold)
+            visibleCalsStack.addArrangedSubview(otherHdr)
+            let spCb = NSButton(checkboxWithTitle: "Special Days (solstices, DST)", target: self, action: #selector(visibleExtraToggled(_:)))
+            spCb.identifier = NSUserInterfaceItemIdentifier("extra:special")
+            spCb.state = settings.showSpecialDays ? .on : .off
+            visibleCalsStack.addArrangedSubview(spCb)
+
+            let hasBuiltInBirthday = eventKit.calendars.contains {
+                $0.title.caseInsensitiveCompare("Birthdays") == .orderedSame
+            }
+            if !hasBuiltInBirthday {
+                let bdCb = NSButton(checkboxWithTitle: "Birthdays from Contacts", target: self, action: #selector(visibleExtraToggled(_:)))
+                bdCb.identifier = NSUserInterfaceItemIdentifier("extra:birthdays")
+                bdCb.state = settings.showBirthdays ? .on : .off
+                visibleCalsStack.addArrangedSubview(bdCb)
+            }
+        }
+
         groupsPopup.removeAllItems()
         if selectedGroupId == nil {
             selectedGroupId = settings.calendarGroups.first?.id
@@ -645,6 +810,29 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
             cb.state = grp.reminderListIds.contains(list.id) ? .on : .off
             groupCalsStack.addArrangedSubview(cb)
         }
+    }
+
+    private func makeColoredCheckboxRow(title: String, colorHex: String, identifier: String, checked: Bool, action: Selector) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+
+        let dot = StyledBoxView()
+        dot.cornerRadius = 4
+        dot.borderWidth = 0
+        dot.fillColor = NSColor(hex: colorHex)
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+
+        let cb = NSButton(checkboxWithTitle: title, target: self, action: action)
+        cb.identifier = NSUserInterfaceItemIdentifier(identifier)
+        cb.state = checked ? .on : .off
+
+        row.addArrangedSubview(dot)
+        row.addArrangedSubview(cb)
+        return row
     }
 
     private func reloadTimeZonesTab() {

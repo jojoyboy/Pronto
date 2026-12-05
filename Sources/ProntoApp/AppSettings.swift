@@ -169,6 +169,60 @@ final class AppSettings {
         }
     }
 
+    func isSourceVisible(id: String, isEvent: Bool) -> Bool {
+        if let group = activeGroup {
+            let ids = isEvent ? group.calendarIds : group.reminderListIds
+            return ids.isEmpty || ids.contains(id)
+        }
+        return !hiddenCalendarIds.contains(id)
+    }
+
+    /// Converts any active group filter into explicit `hiddenCalendarIds` before toggling an individual source.
+    func materializeActiveGroup(allCalendarIds: [String], allReminderListIds: [String]) {
+        guard let group = activeGroup else { return }
+        var hidden = Set<String>()
+        if !group.calendarIds.isEmpty {
+            for calId in allCalendarIds where !group.calendarIds.contains(calId) {
+                hidden.insert(calId)
+            }
+        }
+        if !group.reminderListIds.isEmpty {
+            for listId in allReminderListIds where !group.reminderListIds.contains(listId) {
+                hidden.insert(listId)
+            }
+        }
+        activeGroupId = nil
+        hiddenCalendarIds = hidden
+    }
+
+    func setSourceVisible(id: String, visible: Bool, allCalendarIds: [String], allReminderListIds: [String]) {
+        materializeActiveGroup(allCalendarIds: allCalendarIds, allReminderListIds: allReminderListIds)
+        var updated = hiddenCalendarIds
+        if visible {
+            updated.remove(id)
+        } else {
+            updated.insert(id)
+        }
+        hiddenCalendarIds = updated
+    }
+
+    func isolateSource(id: String, allCalendarIds: [String], allReminderListIds: [String]) {
+        activeGroupId = nil
+        var hidden = Set(allCalendarIds + allReminderListIds)
+        hidden.remove(id)
+        hiddenCalendarIds = hidden
+    }
+
+    func showAllSources() {
+        activeGroupId = nil
+        hiddenCalendarIds = []
+    }
+
+    func hideAllSources(allCalendarIds: [String], allReminderListIds: [String]) {
+        activeGroupId = nil
+        hiddenCalendarIds = Set(allCalendarIds + allReminderListIds)
+    }
+
     private func save() {
         let payload = Stored(
             theme: theme,
