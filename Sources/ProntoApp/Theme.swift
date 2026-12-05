@@ -203,6 +203,10 @@ final class PillButton: NSView {
         isHovered = false
     }
 
+    override func mouseDown(with event: NSEvent) {
+        // Consume mouseDown so parent row views do not initiate drags or row clicks.
+    }
+
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         if bounds.contains(pt) {

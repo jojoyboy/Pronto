@@ -647,6 +647,9 @@ final class EventKitManager: ObservableObject {
         }
 
         guard let rem = store.calendarItem(withIdentifier: item.id) as? EKReminder else { return }
+        if let idx = allItems.firstIndex(where: { $0.id == item.id }) {
+            allItems[idx].isCompleted = newState
+        }
         rem.isCompleted = newState
         rem.completionDate = newState ? Date() : nil
         try? store.save(rem, commit: true)

@@ -325,22 +325,17 @@ private final class AgendaRowView: NSView, NSDraggingSource {
 
         // Leading indicator
         if item.kind == .reminder {
-            let checkBtn = NSButton()
-            checkBtn.isBordered = false
-            checkBtn.image = NSImage(
-                systemSymbolName: item.isCompleted ? "checkmark.circle.fill" : "circle",
-                accessibilityDescription: "Toggle reminder"
-            )
-            checkBtn.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15 * scale, weight: .medium)
-            checkBtn.contentTintColor = item.isCompleted
+            let checkColor = item.isCompleted
                 ? ProntoTheme.mint
                 : (isOverdue ? ProntoTheme.overdueRed : NSColor(hex: item.calendarColorHex))
-            checkBtn.target = self
-            checkBtn.action = #selector(toggleReminder)
-            checkBtn.translatesAutoresizingMaskIntoConstraints = false
-            checkBtn.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            checkBtn.heightAnchor.constraint(equalToConstant: 18).isActive = true
-            hStack.addArrangedSubview(checkBtn)
+            let checkbox = ReminderCheckboxView(
+                isCompleted: item.isCompleted,
+                tintColor: checkColor,
+                scale: scale
+            ) { [weak self] in
+                self?.toggleReminder()
+            }
+            hStack.addArrangedSubview(checkbox)
         } else if item.isBirthday {
             let gift = NSImageView(image: NSImage(systemSymbolName: "gift.fill", accessibilityDescription: "Birthday")!)
             gift.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13 * scale, weight: .medium)
@@ -651,5 +646,86 @@ private final class AgendaRowView: NSView, NSDraggingSource {
     @objc private func deleteClicked() {
         vm.requestDelete(item)
         NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+    }
+}
+
+private final class ReminderCheckboxView: NSView {
+    private let isCompleted: Bool
+    private let tintColor: NSColor
+    private let scale: CGFloat
+    private let onToggle: () -> Void
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    init(isCompleted: Bool, tintColor: NSColor, scale: CGFloat, onToggle: @escaping () -> Void) {
+        self.isCompleted = isCompleted
+        self.tintColor = tintColor
+        self.scale = scale
+        self.onToggle = onToggle
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let hitSize = ceil(24 * scale)
+        widthAnchor.constraint(equalToConstant: hitSize).isActive = true
+        heightAnchor.constraint(equalToConstant: hitSize).isActive = true
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        toolTip = isCompleted ? "Mark as Not Completed" : "Mark as Completed"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onToggle()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = 8.5 * scale
+        let circleRect = NSRect(
+            x: bounds.midX - r,
+            y: bounds.midY - r,
+            width: r * 2,
+            height: r * 2
+        )
+
+        if isHovered {
+            tintColor.withAlphaComponent(0.14).setFill()
+            NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).fill()
+        }
+
+        if isCompleted {
+            tintColor.setFill()
+            NSBezierPath(ovalIn: circleRect).fill()
+
+            let check = NSBezierPath()
+            check.move(to: NSPoint(x: circleRect.minX + circleRect.width * 0.27, y: circleRect.midY + 0.5))
+            check.line(to: NSPoint(x: circleRect.minX + circleRect.width * 0.44, y: circleRect.minY + circleRect.height * 0.68))
+            check.line(to: NSPoint(x: circleRect.minX + circleRect.width * 0.74, y: circleRect.minY + circleRect.height * 0.34))
+            NSColor.white.setStroke()
+            check.lineWidth = 1.8 * scale
+            check.lineCapStyle = .round
+            check.lineJoinStyle = .round
+            check.stroke()
+        } else {
+            let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.9, dy: 0.9))
+            tintColor.setStroke()
+            ring.lineWidth = 1.6 * scale
+            ring.stroke()
+        }
     }
 }
