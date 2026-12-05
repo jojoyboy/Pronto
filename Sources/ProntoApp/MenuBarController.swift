@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import ProntoCore
 
 private final class StatusButtonDropView: NSView {
@@ -47,18 +46,18 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let hotkeys = HotkeyManager()
 
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
-    private var popoverVC: PopoverViewController!
+    private var popover: NSPopover?
+    private var popoverVC: PopoverViewController?
     private var settingsWindowController: SettingsWindowController?
     private var timer: Timer?
-    private var cancellables = Set<AnyCancellable>()
+    private var itemsObserver: NSObjectProtocol?
+    private var settingsObserver: NSObjectProtocol?
     private var localKeyMonitor: Any?
     private var resizeStartHeight: CGFloat?
 
     override init() {
         super.init()
         setupStatusItem()
-        setupPopover()
         setupBindings()
         setupHotkeys()
 
@@ -69,11 +68,16 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         UpdateManager.shared.configureAutoCheck(enabled: settings.autoCheckForUpdates)
 
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateMenuBarLabel()
             }
         }
+    }
+
+    deinit {
+        if let itemsObserver { NotificationCenter.default.removeObserver(itemsObserver) }
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
     }
 
     private func setupStatusItem() {
@@ -95,55 +99,65 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         updateMenuBarLabel()
     }
 
-    private func setupPopover() {
-        popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
+    private func ensurePopover() -> (NSPopover, PopoverViewController) {
+        if let popover, let popoverVC {
+            return (popover, popoverVC)
+        }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
 
-        popoverVC = PopoverViewController(
+        let vc = PopoverViewController(
             vm: viewModel,
             onOpenSettings: { [weak self] in self?.openSettings() },
             onResizeStart: { [weak self] in
                 guard let self else { return }
                 self.resizeStartHeight = self.settings.popoverHeight
-                self.popover.animates = false
+                self.popover?.animates = false
             },
             onResizeDeltaY: { [weak self] totalDelta in
                 guard let self, let startH = self.resizeStartHeight else { return }
                 let clamped = min(880, max(460, round(startH + totalDelta)))
                 if self.settings.popoverHeight != clamped {
                     self.settings.popoverHeight = clamped
-                    self.popover.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: clamped)
+                    self.popover?.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: clamped)
                 }
             },
             onResizeEnd: { [weak self] in
                 self?.resizeStartHeight = nil
-                self?.popover.animates = true
+                self?.popover?.animates = true
             }
         )
-        popover.contentViewController = popoverVC
-        popover.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        pop.contentViewController = vc
+        pop.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        self.popover = pop
+        self.popoverVC = vc
+        return (pop, vc)
     }
 
     private func setupBindings() {
-        eventKit.$allItems
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+        itemsObserver = NotificationCenter.default.addObserver(
+            forName: .prontoItemsChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
                 self?.updateMenuBarLabel()
             }
-            .store(in: &cancellables)
+        }
 
-        settings.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.popover.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: self.settings.popoverHeight)
-                    self.updateMenuBarLabel()
-                }
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: .prontoSettingsChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.popover?.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: self.settings.popoverHeight)
+                self.updateMenuBarLabel()
             }
-            .store(in: &cancellables)
+        }
     }
 
     private func setupHotkeys() {
@@ -193,8 +207,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
     func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if popover?.isShown == true {
+            popover?.performClose(nil)
         } else {
             showPopover()
         }
@@ -202,24 +216,36 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func showPopover() {
         guard let button = statusItem.button else { return }
-        popover.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        eventKit.isPopoverExpanded = true
+        let (pop, vc) = ensurePopover()
+        pop.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
         NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popoverVC.refreshAll()
-        popoverVC.focusQuickAdd()
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        vc.refreshAll()
+        vc.focusQuickAdd()
         installLocalKeyMonitor()
+
+        Task {
+            await eventKit.refresh(anchorMonth: viewModel.displayedMonth)
+            popoverVC?.refreshAll()
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
         removeLocalKeyMonitor()
+        // Tear down view hierarchy & backing stores when idle so memory drops while closed
+        popover?.contentViewController = nil
+        popoverVC = nil
+        popover = nil
+        eventKit.trimToMenuBarWindow()
     }
 
     func openSettings() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if popover?.isShown == true {
+            popover?.performClose(nil)
         }
         if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController(
+            let wc = SettingsWindowController(
                 settings: settings,
                 eventKit: eventKit,
                 contacts: contacts,
@@ -228,6 +254,15 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     self.hotkeys.registerDefaults(enableGlobalJoin: self.settings.globalJoinShortcutEnabled)
                 }
             )
+            wc.onWindowClosed = { [weak self] in
+                self?.settingsWindowController = nil
+            }
+            settingsWindowController = wc
+            Task {
+                eventKit.isPopoverExpanded = true
+                await eventKit.refresh(anchorMonth: viewModel.displayedMonth)
+                wc.reloadAll()
+            }
         } else {
             settingsWindowController?.reloadAll()
         }
@@ -329,23 +364,23 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private func installLocalKeyMonitor() {
         removeLocalKeyMonitor()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.popover.isShown else { return event }
+            guard let self, self.popover?.isShown == true else { return event }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if event.keyCode == 53 && mods.isEmpty {
                 if self.viewModel.selectedItem != nil {
                     self.viewModel.closeItemDetail()
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 }
                 if self.viewModel.isSearchMode {
                     self.viewModel.isSearchMode = false
                     self.viewModel.searchText = ""
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 }
-                self.popover.performClose(nil)
+                self.popover?.performClose(nil)
                 return nil
             }
 
@@ -354,14 +389,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 case "f":
                     self.viewModel.isSearchMode.toggle()
                     if self.viewModel.isSearchMode {
-                        self.popoverVC.focusSearch()
+                        self.popoverVC?.focusSearch()
                     } else {
-                        self.popoverVC.refreshAll()
+                        self.popoverVC?.refreshAll()
                     }
                     return nil
                 case "t":
                     self.viewModel.goToToday()
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case "0":
                     self.viewModel.openCalendarApp()
@@ -374,34 +409,34 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     return nil
                 case "i":
                     self.viewModel.toggleAllInvitesShortcut()
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case "z":
                     Task {
                         await self.eventKit.undoLastAction()
-                        self.popoverVC.refreshAll()
+                        self.popoverVC?.refreshAll()
                     }
                     return nil
                 case "+", "=":
                     self.settings.stepTextSize(delta: 1)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case "-":
                     self.settings.stepTextSize(delta: -1)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case ",":
                     self.openSettings()
                     return nil
                 case "v":
                     if self.viewModel.handlePasteImageIfPresent() {
-                        self.popoverVC.refreshAll()
+                        self.popoverVC?.refreshAll()
                         return nil
                     }
                 case "1", "2", "3", "4", "5", "6", "7", "8", "9":
                     if let digit = Int(chars) {
                         self.settings.selectGroup(byShortcutDigit: digit)
-                        self.popoverVC.refreshAll()
+                        self.popoverVC?.refreshAll()
                         return nil
                     }
                 default:
@@ -413,19 +448,19 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 switch event.keyCode {
                 case 123:
                     self.viewModel.navigateDay(by: -1)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case 124:
                     self.viewModel.navigateDay(by: 1)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case 126:
                     self.viewModel.navigateDay(by: -7)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 case 125:
                     self.viewModel.navigateDay(by: 7)
-                    self.popoverVC.refreshAll()
+                    self.popoverVC?.refreshAll()
                     return nil
                 default:
                     break

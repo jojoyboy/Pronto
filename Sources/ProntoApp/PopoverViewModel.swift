@@ -16,41 +16,43 @@ struct AutocompleteOption: Identifiable, Equatable {
 }
 
 @MainActor
-final class PopoverViewModel: ObservableObject {
+final class PopoverViewModel {
     let eventKit: EventKitManager
     let contacts: ContactsService
     let settings: AppSettings
 
-    @Published var selectedDate: Date = Date()
-    @Published var displayedMonth: Date = Date()
-    @Published var quickAddText: String = "" {
+    var selectedDate: Date = Date()
+    var displayedMonth: Date = Date()
+    var quickAddText: String = "" {
         didSet { recomputeDraft() }
     }
-    @Published var quickAddNotes: String = ""
-    @Published var overrideKind: ItemKind? {
+    var quickAddNotes: String = ""
+    var overrideKind: ItemKind? {
         didSet { recomputeDraft() }
     }
-    @Published var inviteToggles: [String: Bool] = [:]
-    @Published var draftPreview: ParsedQuickAdd?
-    @Published var importedScreenshotDraft: ParsedQuickAdd?
+    var inviteToggles: [String: Bool] = [:]
+    var draftPreview: ParsedQuickAdd?
+    var importedScreenshotDraft: ParsedQuickAdd?
 
-    @Published var selectedItem: CalendarItem?
-    @Published var changeText: String = "" {
+    var selectedItem: CalendarItem?
+    var changeText: String = "" {
         didSet { recomputePatch() }
     }
-    @Published var patchPreview: ParsedPatch?
+    var patchPreview: ParsedPatch?
 
-    @Published var showHelpCheatSheet: Bool = false
-    @Published var showJumpToDate: Bool = false
-    @Published var isSearchMode: Bool = false
-    @Published var searchText: String = ""
-    @Published var isParsingScreenshot: Bool = false
-    @Published var statusNotice: String?
-    @Published var confirmDeleteItem: CalendarItem?
-    @Published var focusQuickAddTick: Int = 0
-    @Published var focusNotesTick: Int = 0
-    @Published var focusSearchTick: Int = 0
-    @Published var highlightedAgendaIndex: Int?
+    var showHelpCheatSheet: Bool = false
+    var showJumpToDate: Bool = false
+    var isSearchMode: Bool = false
+    var searchText: String = ""
+    var isParsingScreenshot: Bool = false
+    var statusNotice: String? {
+        didSet { NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil) }
+    }
+    var confirmDeleteItem: CalendarItem?
+    var focusQuickAddTick: Int = 0
+    var focusNotesTick: Int = 0
+    var focusSearchTick: Int = 0
+    var highlightedAgendaIndex: Int?
 
     private let parser = NaturalLanguageParser()
     private var noticeTask: Task<Void, Never>?

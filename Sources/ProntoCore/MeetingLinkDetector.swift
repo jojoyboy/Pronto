@@ -15,6 +15,8 @@ public struct MeetingLink: Equatable, Sendable {
 }
 
 public enum MeetingLinkDetector {
+    private static let hintKeywords = ["zoom.us", "zoommtg:", "meet.google.com", "teams.", "webex.com", "facetime.apple.com", "whereby.com", "meet.jit.si", "around.co", "slack.com/huddle"]
+
     private static let patterns: [(provider: String, regex: NSRegularExpression)] = {
         let specs: [(String, String)] = [
             ("Zoom", #"https?://(?:[a-z0-9-]+\.)?zoom\.us/[jw]/[^\s<>")'\]]+"#),
@@ -36,9 +38,15 @@ public enum MeetingLinkDetector {
         }
     }()
 
+    private static let sharedLinkDetector: NSDataDetector? = {
+        try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    }()
+
     public static func detect(url: URL?, location: String?, notes: String?) -> MeetingLink? {
-        let candidates = [url?.absoluteString, location, notes].compactMap { $0 }
-        for text in candidates where !text.isEmpty {
+        let candidates = [url?.absoluteString, location, notes]
+        for case let text? in candidates where !text.isEmpty {
+            let lower = text.lowercased()
+            guard hintKeywords.contains(where: { lower.contains($0) }) else { continue }
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             for (provider, regex) in patterns {
                 if let match = regex.firstMatch(in: text, options: [], range: range),
@@ -56,25 +64,27 @@ public enum MeetingLinkDetector {
     /// Parses attachment links stored in notes under a `Docs:` section or iCloud Drive share URLs.
     public static func extractAttachments(from notes: String?) -> [AttachmentRef] {
         guard let notes, !notes.isEmpty else { return [] }
+        let lowerNotes = notes.lowercased()
+        guard lowerNotes.contains("http") || lowerNotes.contains("file:") else { return [] }
+        guard let detector = sharedLinkDetector else { return [] }
+
         var results: [AttachmentRef] = []
         var seen = Set<String>()
 
-        let lines = notes.components(separatedBy: .newlines)
-        for line in lines {
+        for line in notes.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
-                continue
-            }
+            let lower = trimmed.lowercased()
+            guard lower.contains("http") || lower.contains("file:") else { continue }
+
             let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-            let matches = detector.matches(in: trimmed, options: [], range: nsRange)
-            for match in matches {
+            for match in detector.matches(in: trimmed, options: [], range: nsRange) {
                 guard let url = match.url, !seen.contains(url.absoluteString) else { continue }
                 let host = url.host?.lowercased() ?? ""
-                let isAttachmentLine = trimmed.lowercased().contains(".pdf")
-                    || trimmed.lowercased().contains(".png")
-                    || trimmed.lowercased().contains(".jpg")
-                    || trimmed.lowercased().contains(".docx")
-                    || trimmed.lowercased().contains(".xlsx")
+                let isAttachmentLine = lower.contains(".pdf")
+                    || lower.contains(".png")
+                    || lower.contains(".jpg")
+                    || lower.contains(".docx")
+                    || lower.contains(".xlsx")
                     || host.contains("icloud.com")
                     || url.isFileURL
                 guard isAttachmentLine else { continue }

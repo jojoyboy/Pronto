@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import ProntoCore
 
 @MainActor
@@ -38,7 +37,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
     private let gearGlass = NSVisualEffectView()
     private let gearButton = NSButton()
 
-    private var cancellables = Set<AnyCancellable>()
+    private var itemsObserver: NSObjectProtocol?
     private var refreshObserver: NSObjectProtocol?
 
     init(
@@ -63,9 +62,8 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        if let refreshObserver {
-            NotificationCenter.default.removeObserver(refreshObserver)
-        }
+        if let itemsObserver { NotificationCenter.default.removeObserver(itemsObserver) }
+        if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
     }
 
     override func loadView() {
@@ -324,19 +322,15 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate {
     }
 
     private func bindObservers() {
-        vm.eventKit.$allItems
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshAll() }
-            .store(in: &cancellables)
-
-        vm.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.refreshAll()
-                }
+        itemsObserver = NotificationCenter.default.addObserver(
+            forName: .prontoItemsChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAll()
             }
-            .store(in: &cancellables)
+        }
 
         refreshObserver = NotificationCenter.default.addObserver(
             forName: .prontoNeedsRefresh,

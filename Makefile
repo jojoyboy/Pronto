@@ -13,13 +13,14 @@ PKG_ROOT = $(BUILD_DIR)/pkg_root
 
 SWIFT_ENV = TMPDIR=/tmp CLANG_MODULE_CACHE_PATH=/tmp/clang-cache SWIFTPM_MODULECACHE_OVERRIDE=/tmp/swiftpm-cache
 SWIFT_FLAGS = --disable-sandbox -Xswiftc -module-cache-path -Xswiftc /tmp/clang-cache -Xcc -fmodules-cache-path=/tmp/clang-cache
+RELEASE_FLAGS = $(SWIFT_FLAGS) -Xswiftc -Osize -Xlinker -dead_strip
 
 .PHONY: all build test app icon zip pkg dist run install clean
 
 all: app
 
 build:
-	$(SWIFT_ENV) swift build -c release $(SWIFT_FLAGS)
+	$(SWIFT_ENV) swift build -c release $(RELEASE_FLAGS)
 
 test:
 	$(SWIFT_ENV) swift run $(SWIFT_FLAGS) ProntoTests
@@ -32,6 +33,7 @@ app: build
 	@if [ ! -f Resources/AppIcon.icns ]; then swift -module-cache-path /tmp/clang-cache Tools/GenerateIcon.swift Resources/AppIcon.icns; fi
 	@mkdir -p $(MACOS_DIR) $(RESOURCES_DIR)
 	@cp .build/release/$(APP_NAME) $(MACOS_DIR)/$(APP_NAME)
+	@strip -x $(MACOS_DIR)/$(APP_NAME)
 	@cp Resources/Info.plist $(CONTENTS_DIR)/Info.plist
 	@cp Resources/AppIcon.icns $(RESOURCES_DIR)/AppIcon.icns
 	@codesign --force --deep --sign - --identifier "com.jojoyboy.Pronto" -r='designated => identifier "com.jojoyboy.Pronto"' $(APP_BUNDLE)

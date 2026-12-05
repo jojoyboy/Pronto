@@ -1,4 +1,3 @@
-import Combine
 import CoreGraphics
 import Foundation
 import ProntoCore
@@ -65,51 +64,23 @@ enum MenuBarDisplayMode: String, CaseIterable, Codable, Identifiable {
 }
 
 @MainActor
-final class AppSettings: ObservableObject {
+final class AppSettings {
     static let shared = AppSettings()
 
-    @Published var theme: AppThemePreference {
-        didSet { save() }
-    }
-    @Published var textSize: PopoverTextSize {
-        didSet { save() }
-    }
-    @Published var menuBarMode: MenuBarDisplayMode {
-        didSet { save() }
-    }
-    @Published var popoverHeight: CGFloat {
-        didSet { save() }
-    }
-    @Published var showTimeZoneSwitcher: Bool {
-        didSet { save() }
-    }
-    @Published var selectedTimeZoneId: String {
-        didSet { save() }
-    }
-    @Published var favoriteTimeZones: [FavoriteTimeZone] {
-        didSet { save() }
-    }
-    @Published var showSpecialDays: Bool {
-        didSet { save() }
-    }
-    @Published var showBirthdays: Bool {
-        didSet { save() }
-    }
-    @Published var showEmptyDayQuotes: Bool {
-        didSet { save() }
-    }
-    @Published var calendarGroups: [CalendarGroup] {
-        didSet { save() }
-    }
-    @Published var activeGroupId: UUID? {
-        didSet { save() }
-    }
-    @Published var globalJoinShortcutEnabled: Bool {
-        didSet { save() }
-    }
-    @Published var autoCheckForUpdates: Bool {
-        didSet { save() }
-    }
+    var theme: AppThemePreference { didSet { save() } }
+    var textSize: PopoverTextSize { didSet { save() } }
+    var menuBarMode: MenuBarDisplayMode { didSet { save() } }
+    var popoverHeight: CGFloat { didSet { save() } }
+    var showTimeZoneSwitcher: Bool { didSet { save() } }
+    var selectedTimeZoneId: String { didSet { save() } }
+    var favoriteTimeZones: [FavoriteTimeZone] { didSet { save() } }
+    var showSpecialDays: Bool { didSet { save() } }
+    var showBirthdays: Bool { didSet { save() } }
+    var showEmptyDayQuotes: Bool { didSet { save() } }
+    var calendarGroups: [CalendarGroup] { didSet { save() } }
+    var activeGroupId: UUID? { didSet { save() } }
+    var globalJoinShortcutEnabled: Bool { didSet { save() } }
+    var autoCheckForUpdates: Bool { didSet { save() } }
 
     private struct Stored: Codable {
         var theme: AppThemePreference
@@ -214,5 +185,11 @@ final class AppSettings: ObservableObject {
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         }
+        NotificationCenter.default.post(name: .prontoSettingsChanged, object: nil)
     }
+}
+
+extension Notification.Name {
+    static let prontoSettingsChanged = Notification.Name("ProntoSettingsChanged")
+    static let prontoItemsChanged = Notification.Name("ProntoItemsChanged")
 }

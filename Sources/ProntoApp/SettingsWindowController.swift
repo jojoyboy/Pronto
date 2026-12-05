@@ -4,7 +4,8 @@ import EventKit
 import ProntoCore
 
 @MainActor
-final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
+final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
+    var onWindowClosed: (() -> Void)?
     private let settings: AppSettings
     private let eventKit: EventKitManager
     private let contacts: ContactsService
@@ -59,6 +60,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         win.center()
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
 
         buildTabs()
         reloadAll()
@@ -577,6 +579,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         reloadGroupsTab()
         reloadTimeZonesTab()
         reloadAccessTab()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onWindowClosed?()
     }
 
     private func reloadGroupsTab() {

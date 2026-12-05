@@ -37,14 +37,17 @@ struct UndoEntry {
 }
 
 @MainActor
-final class EventKitManager: ObservableObject {
-    @Published private(set) var eventsAuthorization: EKAuthorizationStatus
-    @Published private(set) var remindersAuthorization: EKAuthorizationStatus
-    @Published private(set) var calendars: [CalendarSourceInfo] = []
-    @Published private(set) var reminderLists: [CalendarSourceInfo] = []
-    @Published private(set) var allItems: [CalendarItem] = []
-    @Published private(set) var isSampleMode: Bool = false
-    @Published var undoBannerMessage: String?
+final class EventKitManager {
+    private(set) var eventsAuthorization: EKAuthorizationStatus
+    private(set) var remindersAuthorization: EKAuthorizationStatus
+    private(set) var calendars: [CalendarSourceInfo] = []
+    private(set) var reminderLists: [CalendarSourceInfo] = []
+    private(set) var allItems: [CalendarItem] = [] {
+        didSet { NotificationCenter.default.post(name: .prontoItemsChanged, object: nil) }
+    }
+    private(set) var isSampleMode: Bool = false
+    var undoBannerMessage: String?
+    var isPopoverExpanded: Bool = false
 
     private let store = EKEventStore()
     private let contactsService: ContactsService
@@ -135,15 +138,23 @@ final class EventKitManager: ObservableObject {
         var cal = Calendar.current
         cal.timeZone = settings.activeTimeZone
 
-        let startOfAnchor = cal.date(from: cal.dateComponents([.year, .month], from: anchorMonth)) ?? anchorMonth
-        let rangeStart = cal.date(byAdding: .day, value: -14, to: startOfAnchor) ?? anchorMonth
-        let rangeEnd = cal.date(byAdding: .month, value: 3, to: startOfAnchor) ?? anchorMonth.addingTimeInterval(86400 * 90)
+        let rangeStart: Date
+        let rangeEnd: Date
+        if isPopoverExpanded {
+            let startOfAnchor = cal.date(from: cal.dateComponents([.year, .month], from: anchorMonth)) ?? anchorMonth
+            rangeStart = cal.date(byAdding: .day, value: -7, to: startOfAnchor) ?? anchorMonth
+            rangeEnd = cal.date(byAdding: .day, value: 38, to: startOfAnchor) ?? anchorMonth.addingTimeInterval(86400 * 38)
+        } else {
+            let todayStart = cal.startOfDay(for: Date())
+            rangeStart = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+            rangeEnd = cal.date(byAdding: .day, value: 3, to: todayStart) ?? todayStart.addingTimeInterval(86400 * 3)
+        }
 
         if !hasCalendarAccess && !hasReminderAccess {
             isSampleMode = true
             loadSampleDataIfNeeded()
             var merged = sampleItems
-            if settings.showSpecialDays {
+            if isPopoverExpanded && settings.showSpecialDays {
                 merged.append(contentsOf: SpecialDaysProvider.specialDays(from: rangeStart, to: rangeEnd, calendar: cal, timeZone: settings.activeTimeZone))
             }
             allItems = sortItems(merged)
@@ -151,24 +162,28 @@ final class EventKitManager: ObservableObject {
         }
 
         isSampleMode = false
+        if !sampleItems.isEmpty {
+            sampleItems.removeAll(keepingCapacity: false)
+        }
         var collected: [CalendarItem] = []
 
         if hasCalendarAccess {
-            let ekCalendars = store.calendars(for: .event)
-            calendars = ekCalendars.map { ekCal in
-                CalendarSourceInfo(
-                    id: ekCal.calendarIdentifier,
-                    title: ekCal.title,
-                    accountTitle: ekCal.source?.title ?? "On My Mac",
-                    colorHex: ekCal.color?.hexString ?? "#0A84FF",
-                    kind: .event,
-                    allowsContentModifications: ekCal.allowsContentModifications
-                )
-            }
-            let predicate = store.predicateForEvents(withStart: rangeStart, end: rangeEnd, calendars: ekCalendars)
-            let ekEvents = store.events(matching: predicate)
-            for ev in ekEvents {
-                collected.append(convert(ev))
+            autoreleasepool {
+                let ekCalendars = store.calendars(for: .event)
+                calendars = ekCalendars.map { ekCal in
+                    CalendarSourceInfo(
+                        id: ekCal.calendarIdentifier,
+                        title: ekCal.title,
+                        accountTitle: ekCal.source?.title ?? "On My Mac",
+                        colorHex: ekCal.color?.hexString ?? "#0A84FF",
+                        kind: .event,
+                        allowsContentModifications: ekCal.allowsContentModifications
+                    )
+                }
+                let predicate = store.predicateForEvents(withStart: rangeStart, end: rangeEnd, calendars: ekCalendars)
+                for ev in store.events(matching: predicate) {
+                    collected.append(convert(ev))
+                }
             }
         }
 
@@ -185,12 +200,14 @@ final class EventKitManager: ObservableObject {
                 )
             }
             let fetchedReminders = await fetchReminders(in: ekLists, from: rangeStart, to: rangeEnd)
-            for rem in fetchedReminders {
-                collected.append(convert(rem))
+            autoreleasepool {
+                for rem in fetchedReminders {
+                    collected.append(convert(rem))
+                }
             }
         }
 
-        if settings.showBirthdays {
+        if isPopoverExpanded && settings.showBirthdays {
             let contactBirthdays = contactsService.birthdays(in: rangeStart, to: rangeEnd, calendar: cal)
             for bday in contactBirthdays {
                 let alreadyExists = collected.contains {
@@ -203,7 +220,7 @@ final class EventKitManager: ObservableObject {
             }
         }
 
-        if settings.showSpecialDays {
+        if isPopoverExpanded && settings.showSpecialDays {
             let specials = SpecialDaysProvider.specialDays(from: rangeStart, to: rangeEnd, calendar: cal, timeZone: settings.activeTimeZone)
             for sp in specials {
                 let duplicateHoliday = collected.contains {
@@ -217,6 +234,18 @@ final class EventKitManager: ObservableObject {
         }
 
         allItems = sortItems(collected)
+    }
+
+    func trimToMenuBarWindow() {
+        isPopoverExpanded = false
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let minDate = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+        let maxDate = cal.date(byAdding: .day, value: 3, to: todayStart) ?? todayStart.addingTimeInterval(86400 * 3)
+        allItems = allItems.filter { item in
+            guard item.kind == .event && !item.isSpecialDay && !item.isBirthday else { return false }
+            return item.endDate >= minDate && item.startDate <= maxDate
+        }
     }
 
     // MARK: - Filtered Queries
@@ -771,11 +800,35 @@ final class EventKitManager: ObservableObject {
             }
             return
         }
-        // Note: EventKit exposes participantStatus read-only on some accounts, while Calendar handles Exchange/iCloud replies;
-        // if writable via KVC/Calendar or CalDAV we update optimistically and open Calendar if required.
+
+        let ekStatus: EKParticipantStatus
+        switch status {
+        case .accepted: ekStatus = .accepted
+        case .tentative: ekStatus = .tentative
+        case .declined: ekStatus = .declined
+        default: ekStatus = .pending
+        }
+
         if let idx = allItems.firstIndex(where: { $0.id == item.id }) {
             allItems[idx].selfInvitationStatus = status
         }
+
+        if let ev = store.event(withIdentifier: item.id) {
+            let canModify = (ev.value(forKey: "allowsParticipationStatusModifications") as? Bool) ?? true
+            if canModify, ev.responds(to: NSSelectorFromString("setParticipationStatus:")) {
+                ev.setValue(NSNumber(value: ekStatus.rawValue), forKey: "participationStatus")
+                do {
+                    try store.save(ev, span: .thisEvent, commit: true)
+                    let label = status == .accepted ? "Accepted" : (status == .tentative ? "Replied Maybe to" : "Declined")
+                    undoBannerMessage = "\(label) “\(item.title)”"
+                    await refresh(anchorMonth: visibleAnchorMonth)
+                    return
+                } catch {
+                    undoBannerMessage = "Could not save reply: \(error.localizedDescription)"
+                }
+            }
+        }
+        await refresh(anchorMonth: visibleAnchorMonth)
     }
 
     func attachFile(url: URL, to item: CalendarItem) async {
@@ -812,6 +865,9 @@ final class EventKitManager: ObservableObject {
 
     private func pushUndo(_ entry: UndoEntry) {
         undoStack.append(entry)
+        if undoStack.count > 12 {
+            undoStack.removeFirst(undoStack.count - 12)
+        }
         undoBannerMessage = entry.message
     }
 
@@ -845,7 +901,16 @@ final class EventKitManager: ObservableObject {
                 isCurrentUser: p.isCurrentUser
             )
         }
-        let selfStatus = attendees.first(where: { $0.isCurrentUser })?.status ?? .none
+        let isSelfOrganizer = ev.organizer?.isCurrentUser ?? false
+        let allowsReply = (ev.value(forKey: "allowsParticipationStatusModifications") as? Bool) ?? false
+        let rawPartStatus = (ev.value(forKey: "participationStatus") as? Int).flatMap(EKParticipantStatus.init(rawValue:))
+        let attendeeSelfStatus = attendees.first(where: { $0.isCurrentUser })?.status
+        let selfStatus: InvitationStatus
+        if isSelfOrganizer && !allowsReply {
+            selfStatus = .none
+        } else {
+            selfStatus = rawPartStatus.map(mapStatus) ?? attendeeSelfStatus ?? .none
+        }
         let alertOffsets = (ev.alarms ?? []).map { -$0.relativeOffset }
         let recDesc = ev.recurrenceRules?.first.map { describeRecurrence($0) }
 
@@ -865,7 +930,7 @@ final class EventKitManager: ObservableObject {
             url: ev.url,
             meetingLink: MeetingLinkDetector.detect(url: ev.url, location: ev.location, notes: ev.notes),
             attendees: attendees,
-            organizerName: ev.organizer?.name,
+            organizerName: (isSelfOrganizer && !allowsReply) ? nil : ev.organizer?.name,
             selfInvitationStatus: selfStatus,
             alertOffsets: alertOffsets,
             recurrenceDescription: recDesc,
