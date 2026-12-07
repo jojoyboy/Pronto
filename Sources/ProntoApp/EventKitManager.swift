@@ -56,6 +56,7 @@ final class EventKitManager {
     private var undoStack: [UndoEntry] = []
     private var storeObserver: NSObjectProtocol?
     private var visibleAnchorMonth: Date = Date()
+    private var refreshGeneration = 0
     private var sampleItems: [CalendarItem] = []
 
     init(contactsService: ContactsService, settings: AppSettings) {
@@ -135,6 +136,8 @@ final class EventKitManager {
     }
 
     func refresh(anchorMonth: Date) async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
         visibleAnchorMonth = anchorMonth
         var cal = Calendar.current
         cal.timeZone = settings.activeTimeZone
@@ -201,6 +204,7 @@ final class EventKitManager {
                 )
             }
             let fetchedReminders = await fetchReminders(in: ekLists, from: rangeStart, to: rangeEnd)
+            guard generation == refreshGeneration else { return }
             autoreleasepool {
                 for rem in fetchedReminders {
                     collected.append(convert(rem))
@@ -239,6 +243,7 @@ final class EventKitManager {
     }
 
     func trimToMenuBarWindow() {
+        refreshGeneration += 1
         isPopoverExpanded = false
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
@@ -373,12 +378,24 @@ final class EventKitManager {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
+        let finalTitle = isSampleMode
+            ? parsed.title
+            : Self.enrichedTitle(from: parsed, inviteContacts: inviteContacts)
+        var finalNotes = combinedNotes
+        let peopleDetails = Self.peopleNoteLines(from: parsed, inviteContacts: inviteContacts)
+        if !peopleDetails.isEmpty && !isSampleMode {
+            let line = "People: \(peopleDetails.joined(separator: ", "))"
+            if !finalNotes.localizedCaseInsensitiveContains(line) {
+                finalNotes = finalNotes.isEmpty ? line : "\(finalNotes)\n\(line)"
+            }
+        }
+
         if isSampleMode {
             let calMatch = matchCalendar(query: parsed.calendarQuery, kind: parsed.kind)
             let newItem = CalendarItem(
                 id: "sample-\(UUID().uuidString)",
                 kind: parsed.kind,
-                title: parsed.title,
+                title: finalTitle,
                 startDate: parsed.startDate,
                 endDate: parsed.endDate,
                 isAllDay: parsed.isAllDay,
@@ -386,9 +403,9 @@ final class EventKitManager {
                 calendarTitle: calMatch?.title ?? (parsed.kind == .event ? "Work" : "Reminders"),
                 calendarColorHex: calMatch?.colorHex ?? (parsed.kind == .event ? "#BF5AF2" : "#FF9F0A"),
                 location: parsed.locationQuery,
-                notes: combinedNotes.isEmpty ? nil : combinedNotes,
+                notes: finalNotes.isEmpty ? nil : finalNotes,
                 url: parsed.url,
-                meetingLink: MeetingLinkDetector.detect(url: parsed.url, location: parsed.locationQuery, notes: combinedNotes),
+                meetingLink: MeetingLinkDetector.detect(url: parsed.url, location: parsed.locationQuery, notes: finalNotes),
                 attendees: inviteContacts.map { AttendeeInfo(name: $0.fullName, email: $0.email, status: .pending) },
                 dueDate: parsed.kind == .reminder ? parsed.startDate : nil,
                 recurrenceDescription: parsed.recurrence?.description,
@@ -406,18 +423,19 @@ final class EventKitManager {
 
         if parsed.kind == .event && hasCalendarAccess {
             let ev = EKEvent(eventStore: store)
-            ev.title = parsed.title
+            ev.title = finalTitle
             ev.startDate = parsed.startDate
             ev.endDate = parsed.endDate
             ev.isAllDay = parsed.isAllDay
             ev.location = parsed.locationQuery
-            ev.notes = combinedNotes.isEmpty ? nil : combinedNotes
+            ev.notes = finalNotes.isEmpty ? nil : finalNotes
             ev.url = parsed.url
             if let tzId = parsed.timeZoneIdentifier, let tz = TimeZone(identifier: tzId) {
                 ev.timeZone = tz
             }
-            if let targetCal = findEKCalendar(query: parsed.calendarQuery) ?? store.defaultCalendarForNewEvents {
+            if let targetCal = targetEKSource(for: .event, query: parsed.calendarQuery, defaultCal: store.defaultCalendarForNewEvents) {
                 ev.calendar = targetCal
+                ensureSourceVisible(id: targetCal.calendarIdentifier)
             }
             if let rec = parsed.recurrence, let rule = makeEKRecurrence(rec) {
                 ev.recurrenceRules = [rule]
@@ -444,13 +462,13 @@ final class EventKitManager {
             }
         } else if parsed.kind == .reminder && hasReminderAccess {
             let rem = EKReminder(eventStore: store)
-            rem.title = parsed.title
-            rem.notes = combinedNotes.isEmpty ? nil : combinedNotes
+            rem.title = finalTitle
+            rem.notes = finalNotes.isEmpty ? nil : finalNotes
             rem.location = parsed.locationQuery
-            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: parsed.startDate)
-            rem.dueDateComponents = comps
-            if let targetList = findEKReminderList(query: parsed.calendarQuery) ?? store.defaultCalendarForNewReminders() {
+            rem.dueDateComponents = reminderDueDateComponents(for: parsed.startDate, isAllDay: parsed.isAllDay)
+            if let targetList = targetEKSource(for: .reminder, query: parsed.calendarQuery, defaultCal: store.defaultCalendarForNewReminders()) {
                 rem.calendar = targetList
+                ensureSourceVisible(id: targetList.calendarIdentifier)
             }
             if let rec = parsed.recurrence, let rule = makeEKRecurrence(rec) {
                 rem.recurrenceRules = [rule]
@@ -565,10 +583,14 @@ final class EventKitManager {
             let oldDue = rem.dueDateComponents
             let oldLocation = rem.location
             let oldCal = rem.calendar
+            let oldRules = rem.recurrenceRules
 
             if let t = patch.newTitle { rem.title = t }
-            if let s = patch.newStartDate {
-                rem.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: s)
+            if patch.newStartDate != nil || patch.newIsAllDay != nil {
+                rem.dueDateComponents = reminderDueDateComponents(
+                    for: patch.newStartDate ?? item.startDate,
+                    isAllDay: patch.newIsAllDay ?? item.isAllDay
+                )
             }
             if let loc = patch.newLocation { rem.location = loc }
             if let calQ = patch.newCalendarQuery, let list = findEKReminderList(query: calQ) {
@@ -590,6 +612,7 @@ final class EventKitManager {
                     target.dueDateComponents = oldDue
                     target.location = oldLocation
                     target.calendar = oldCal
+                    target.recurrenceRules = oldRules
                     try? self.store.save(target, commit: true)
                     await self.refresh(anchorMonth: self.visibleAnchorMonth)
                 })
@@ -836,6 +859,13 @@ final class EventKitManager {
         await refresh(anchorMonth: visibleAnchorMonth)
     }
 
+    private func reminderDueDateComponents(for date: Date, isAllDay: Bool) -> DateComponents {
+        var calendar = Calendar.current
+        if isAllDay { calendar.timeZone = settings.activeTimeZone }
+        let fields: Set<Calendar.Component> = isAllDay ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute]
+        return calendar.dateComponents(fields, from: date)
+    }
+
     func attachFile(url: URL, to item: CalendarItem) async {
         var destinationURL = url
         // Copy into iCloud Drive/Pronto if available so links sync to iPhone/iPad
@@ -843,10 +873,16 @@ final class EventKitManager {
             .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Pronto")
         if FileManager.default.fileExists(atPath: iCloudDocs.deletingLastPathComponent().path) {
             try? FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-            let target = iCloudDocs.appendingPathComponent(url.lastPathComponent)
+            var target = iCloudDocs.appendingPathComponent(url.lastPathComponent)
             if url != target {
-                try? FileManager.default.copyItem(at: url, to: target)
-                destinationURL = target
+                if FileManager.default.fileExists(atPath: target.path) {
+                    let renamed = "\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString)"
+                    target = iCloudDocs.appendingPathComponent(renamed)
+                    if !url.pathExtension.isEmpty { target.appendPathExtension(url.pathExtension) }
+                }
+                if (try? FileManager.default.copyItem(at: url, to: target)) != nil {
+                    destinationURL = target
+                }
             }
         }
         let line = "\(url.lastPathComponent): \(destinationURL.absoluteString)"
@@ -1009,6 +1045,74 @@ final class EventKitManager {
             return EKRecurrenceDayOfWeek(ekWD)
         }
         return EKRecurrenceRule(recurrenceWith: freq, interval: spec.interval, daysOfTheWeek: days, daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
+    }
+
+    static func enrichedTitle(from parsed: ParsedQuickAdd, inviteContacts: [ContactMatch] = []) -> String {
+        let names = inviteContacts.isEmpty
+            ? parsed.personQueries.filter(\.shouldInvite).map(\.query)
+            : inviteContacts.map(\.fullName)
+        let missing = names.filter { name in
+            !name.isEmpty && !parsed.title.localizedCaseInsensitiveContains(name)
+        }
+        guard !missing.isEmpty else { return parsed.title }
+        let suffix = missing.joined(separator: ", ")
+        let lastWord = parsed.title.split(whereSeparator: \.isWhitespace).last?.lowercased() ?? ""
+        let directVerbs: Set<String> = ["call", "meet", "text", "email", "ping", "ask", "message", "dm", "visit", "see", "pay", "with"]
+        if directVerbs.contains(lastWord) {
+            return "\(parsed.title) \(suffix)"
+        }
+        return "\(parsed.title) with \(suffix)"
+    }
+
+    private static func peopleNoteLines(from parsed: ParsedQuickAdd, inviteContacts: [ContactMatch]) -> [String] {
+        if !inviteContacts.isEmpty {
+            return inviteContacts.map { c in
+                if let email = c.email, !email.isEmpty {
+                    return "\(c.fullName) <\(email)>"
+                }
+                return c.fullName
+            }
+        }
+        return parsed.personQueries.filter(\.shouldInvite).map(\.query)
+    }
+
+    func resolvedTargetCalendarInfo(query: String?, kind: ItemKind) -> CalendarSourceInfo? {
+        if isSampleMode {
+            return matchCalendar(query: query, kind: kind)
+        }
+        let entityType: EKEntityType = (kind == .event) ? .event : .reminder
+        let def = (kind == .event) ? store.defaultCalendarForNewEvents : store.defaultCalendarForNewReminders()
+        guard let ekCal = targetEKSource(for: entityType, query: query, defaultCal: def) else {
+            return matchCalendar(query: query, kind: kind)
+        }
+        let pool = (kind == .event) ? calendars : reminderLists
+        return pool.first(where: { $0.id == ekCal.calendarIdentifier }) ?? matchCalendar(query: query, kind: kind)
+    }
+
+    private func targetEKSource(for entityType: EKEntityType, query: String?, defaultCal: EKCalendar?) -> EKCalendar? {
+        let editable = store.calendars(for: entityType).filter { $0.allowsContentModifications }
+        if let q = query?.lowercased(), !q.isEmpty {
+            return editable.first(where: { $0.title.lowercased() == q })
+                ?? editable.first(where: { $0.title.lowercased().contains(q) })
+                ?? defaultCal
+                ?? editable.first
+        }
+        let isEvent = (entityType == .event)
+        if let def = defaultCal, def.allowsContentModifications, settings.isSourceVisible(id: def.calendarIdentifier, isEvent: isEvent) {
+            return def
+        }
+        if let firstVisible = editable.first(where: { settings.isSourceVisible(id: $0.calendarIdentifier, isEvent: isEvent) }) {
+            return firstVisible
+        }
+        return defaultCal ?? editable.first
+    }
+
+    private func ensureSourceVisible(id: String) {
+        if settings.activeGroup == nil && settings.hiddenCalendarIds.contains(id) {
+            var updated = settings.hiddenCalendarIds
+            updated.remove(id)
+            settings.hiddenCalendarIds = updated
+        }
     }
 
     private func findEKCalendar(query: String?) -> EKCalendar? {

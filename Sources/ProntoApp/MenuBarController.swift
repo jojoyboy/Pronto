@@ -122,7 +122,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 let clamped = min(880, max(460, round(startH + totalDelta)))
                 if self.settings.popoverHeight != clamped {
                     self.settings.popoverHeight = clamped
-                    self.popover?.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: clamped)
+                    let size = NSSize(width: self.settings.textSize.popoverWidth, height: clamped)
+                    self.popover?.contentSize = size
+                    self.popoverVC?.preferredContentSize = size
                 }
             },
             onResizeEnd: { [weak self] in
@@ -130,8 +132,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self?.popover?.animates = true
             }
         )
+        let size = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        vc.preferredContentSize = size
         pop.contentViewController = vc
-        pop.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        pop.contentSize = size
         self.popover = pop
         self.popoverVC = vc
         return (pop, vc)
@@ -155,7 +159,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.popover?.contentSize = NSSize(width: self.settings.textSize.popoverWidth, height: self.settings.popoverHeight)
+                let size = NSSize(width: self.settings.textSize.popoverWidth, height: self.settings.popoverHeight)
+                self.popover?.contentSize = size
+                self.popoverVC?.preferredContentSize = size
                 self.updateMenuBarLabel()
             }
         }
@@ -219,7 +225,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         eventKit.isPopoverExpanded = true
         let (pop, vc) = ensurePopover()
-        pop.contentSize = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        let size = NSSize(width: settings.textSize.popoverWidth, height: settings.popoverHeight)
+        vc.preferredContentSize = size
+        pop.contentSize = size
         NSApp.activate(ignoringOtherApps: true)
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         vc.refreshAll()

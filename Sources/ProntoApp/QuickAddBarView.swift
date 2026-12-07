@@ -415,14 +415,21 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
                 self?.refresh()
             }
 
-            let titleLbl = NSTextField(labelWithString: draft.title)
+            let previewTitle = EventKitManager.enrichedTitle(from: draft)
+            let titleLbl = NSTextField(labelWithString: previewTitle)
             titleLbl.font = .systemFont(ofSize: 13 * scale, weight: .semibold)
             titleLbl.textColor = ProntoTheme.primaryText(self)
             titleLbl.lineBreakMode = .byTruncatingTail
 
             row1.addArrangedSubview(kindPill)
             row1.addArrangedSubview(titleLbl)
-            if let calQ = draft.calendarQuery {
+            if let targetInfo = vm.eventKit.resolvedTargetCalendarInfo(query: draft.calendarQuery, kind: draft.kind) {
+                let calBadge = NSTextField(labelWithString: "/\(targetInfo.title)")
+                calBadge.font = .systemFont(ofSize: 10.5 * scale, weight: .semibold)
+                calBadge.textColor = draft.calendarQuery != nil ? ProntoTheme.lilac : NSColor(hex: targetInfo.colorHex)
+                calBadge.lineBreakMode = .byTruncatingTail
+                row1.addArrangedSubview(calBadge)
+            } else if let calQ = draft.calendarQuery {
                 let calLbl = NSTextField(labelWithString: "/\(calQ)")
                 calLbl.font = .systemFont(ofSize: 11 * scale, weight: .semibold)
                 calLbl.textColor = ProntoTheme.lilac
@@ -553,9 +560,12 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            textView.unmarkText()
             if vm.selectedItem != nil {
+                vm.changeText = textView.string
                 Task { await vm.submitPatch() }
             } else {
+                vm.quickAddText = textView.string
                 Task { await vm.submitQuickAdd() }
             }
             return true

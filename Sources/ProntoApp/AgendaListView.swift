@@ -106,6 +106,9 @@ final class AgendaListView: NSView {
         scrollView.documentView = listDocView
         root.addArrangedSubview(scrollView)
         scrollView.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        let minScrollHeight = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        minScrollHeight.priority = .defaultHigh
+        minScrollHeight.isActive = true
 
         NSLayoutConstraint.activate([
             listDocView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),

@@ -141,8 +141,20 @@ do {
     expect(meet?.provider == "Meet", "expected Meet")
 }
 
+// 10. 24-hour time with contact name
+if let p = require(parser.parseQuickAdd("call shiksha at 20:00", referenceDate: makeRef(2026, 12, 7, 18, 0), calendar: cal), "call shiksha") {
+    expect(p.title == "call shiksha", "title was \(p.title)")
+    expect(cal.component(.hour, from: p.startDate) == 20, "expected 20h")
+    expect(cal.component(.minute, from: p.startDate) == 0, "expected 00m")
+}
+if let p = require(parser.parseQuickAdd("call @shiksha at 20:00", referenceDate: makeRef(2026, 12, 7, 18, 0), calendar: cal), "call @shiksha") {
+    expect(p.title == "call", "title was \(p.title)")
+    expect(p.personQueries.first?.query == "shiksha", "expected shiksha mention")
+    expect(cal.component(.hour, from: p.startDate) == 20, "expected 20h")
+}
+
 if failures > 0 {
     fputs("❌ \(failures) test assertion(s) failed.\n", stderr)
     exit(1)
 }
-print("✅ All ProntoCore tests passed (9 test suites).")
+print("✅ All ProntoCore tests passed (10 test suites).")

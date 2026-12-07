@@ -133,17 +133,19 @@ final class PopoverViewModel {
 
     func recomputeDraft() {
         let trimmed = quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            draftPreview = importedScreenshotDraft
-            return
+        let draft: ParsedQuickAdd?
+        if let importedScreenshotDraft, trimmed == formatQuickAddSummary(importedScreenshotDraft) {
+            draft = importedScreenshotDraft
+        } else {
+            importedScreenshotDraft = nil
+            draft = parser.parseQuickAdd(
+                trimmed,
+                referenceDate: Date(),
+                calendar: activeCalendar,
+                timeZone: settings.activeTimeZone
+            )
         }
-        importedScreenshotDraft = nil
-        guard var parsed = parser.parseQuickAdd(
-            trimmed,
-            referenceDate: Date(),
-            calendar: activeCalendar,
-            timeZone: settings.activeTimeZone
-        ) else {
+        guard var parsed = draft else {
             draftPreview = nil
             return
         }
@@ -212,20 +214,24 @@ final class PopoverViewModel {
             return nil
         }
 
-        let created = await eventKit.addItem(
+        guard let created = await eventKit.addItem(
             from: draft,
             notes: quickAddNotes,
             inviteContacts: resolvedContacts
-        )
-        if let created {
-            selectedDate = created.startDate
-            displayedMonth = created.startDate
-            let invitedNames = draft.personQueries.filter(\.shouldInvite).map(\.query)
-            if !invitedNames.isEmpty {
-                showNotice("Event added · inviting \(invitedNames.joined(separator: ", "))")
-            } else {
-                showNotice(created.kind == .reminder ? "Reminder added" : "Event added")
-            }
+        ) else {
+            showNotice(draft.kind == .reminder ? "Couldn’t save reminder" : "Couldn’t save event")
+            return
+        }
+        let changedMonth = !activeCalendar.isDate(displayedMonth, equalTo: created.startDate, toGranularity: .month)
+        selectedDate = created.startDate
+        displayedMonth = created.startDate
+        let invitedNames = draft.personQueries.filter(\.shouldInvite).map(\.query)
+        if created.kind == .event && !created.attendees.isEmpty && !invitedNames.isEmpty {
+            showNotice("Event added · inviting \(invitedNames.joined(separator: ", "))")
+        } else if created.kind == .event && !invitedNames.isEmpty {
+            showNotice("Event added to \(created.calendarTitle) · \(invitedNames.joined(separator: ", "))")
+        } else {
+            showNotice(created.kind == .reminder ? "Reminder added to \(created.calendarTitle)" : "Event added to \(created.calendarTitle)")
         }
         quickAddText = ""
         quickAddNotes = ""
@@ -233,16 +239,23 @@ final class PopoverViewModel {
         inviteToggles = [:]
         importedScreenshotDraft = nil
         draftPreview = nil
+        if changedMonth {
+            await eventKit.refresh(anchorMonth: created.startDate)
+        }
     }
 
     func submitPatch() async {
         guard let item = selectedItem, let patch = patchPreview, patch.hasChanges else { return }
         if let updated = await eventKit.applyPatch(patch, to: item) {
+            let changedMonth = !activeCalendar.isDate(displayedMonth, equalTo: updated.startDate, toGranularity: .month)
             selectedItem = updated
             selectedDate = updated.startDate
             displayedMonth = updated.startDate
             changeText = ""
             patchPreview = nil
+            if changedMonth {
+                await eventKit.refresh(anchorMonth: updated.startDate)
+            }
             showNotice("Updated “\(updated.title)”")
         }
     }
@@ -301,15 +314,16 @@ final class PopoverViewModel {
                 calendar: activeCalendar
             )
             isParsingScreenshot = false
-            guard let parsed else {
+            guard var parsed else {
                 showNotice("No event details found in image")
                 return
             }
-            importedScreenshotDraft = parsed
             quickAddText = formatQuickAddSummary(parsed)
             if let notes = parsed.notes {
                 quickAddNotes = notes
+                parsed.notes = nil
             }
+            importedScreenshotDraft = parsed
             draftPreview = parsed
             showNotice("Screenshot read on your Mac · press Return to add")
         }
