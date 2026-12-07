@@ -88,7 +88,15 @@ public struct NaturalLanguageParser {
             working = durResult.remaining
         }
 
-        // 9. Extract "until <time>" / "till <time>"
+        // 9. Extract relative time offset ("in 5 minutes", "in five minutes", "in 2 hours", "in half an hour")
+        var relativeTimeOffset: TimeInterval?
+        let relTimeResult = extractRelativeTimeOffset(from: working)
+        if let offset = relTimeResult.seconds {
+            relativeTimeOffset = offset
+            working = relTimeResult.remaining
+        }
+
+        // 10. Extract "until <time>" / "till <time>"
         var explicitEndTime: (hour: Int, minute: Int)?
         let untilResult = extractUntilTime(from: working)
         if let endT = untilResult.time {
@@ -123,7 +131,14 @@ public struct NaturalLanguageParser {
         }
 
         // Clean trailing connectors ("at", "on", "in", "by") left behind after extraction
+        if kind == .reminder && relativeTimeOffset != nil,
+           let leadTo = working.range(of: #"^\s*to\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            working.removeSubrange(leadTo)
+        }
         var title = cleanTitle(working)
+        if kind == .reminder && !title.isEmpty {
+            title = title.prefix(1).uppercased() + title.dropFirst()
+        }
         if title.isEmpty {
             title = kind == .reminder ? "New Reminder" : "New Event"
         }
@@ -139,8 +154,8 @@ public struct NaturalLanguageParser {
         // 13. Resolve final start & end dates
         let baseDay = parsedDate ?? cal.startOfDay(for: referenceDate)
 
-        // Check meal inference if no explicit time was specified
-        if startTime == nil && !explicitAllDay {
+        // Check meal inference if no explicit time or relative offset was specified
+        if startTime == nil && relativeTimeOffset == nil && !explicitAllDay {
             if let mealTime = inferMealTime(from: title) {
                 startTime = mealTime
             }
@@ -153,6 +168,11 @@ public struct NaturalLanguageParser {
         if isAllDay {
             finalStart = cal.startOfDay(for: baseDay)
             finalEnd = cal.date(byAdding: .day, value: 1, to: finalStart) ?? finalStart.addingTimeInterval(86400)
+        } else if let relSec = relativeTimeOffset, startTime == nil {
+            let minuteBase = cal.date(bySetting: .second, value: 0, of: referenceDate) ?? referenceDate
+            finalStart = minuteBase.addingTimeInterval(relSec)
+            let dur = explicitDuration ?? (kind == .reminder ? 0 : defaultDuration)
+            finalEnd = finalStart.addingTimeInterval(dur)
         } else if let st = startTime {
             var comps = cal.dateComponents([.year, .month, .day], from: baseDay)
             comps.hour = st.hour
@@ -295,7 +315,15 @@ public struct NaturalLanguageParser {
         let explicitDuration = durRes.duration
         working = durRes.remaining
 
-        // 7. Until ("until 11am")
+        // 7. Relative offset ("in 10 minutes", "in five minutes", "in an hour")
+        var patchRelativeOffset: TimeInterval?
+        let relOffsetRes = extractRelativeTimeOffset(from: working)
+        if let offset = relOffsetRes.seconds {
+            patchRelativeOffset = offset
+            working = relOffsetRes.remaining
+        }
+
+        // 8. Until ("until 11am")
         let untilRes = extractUntilTime(from: working)
         let explicitEndTime = untilRes.time
         working = untilRes.remaining
@@ -334,6 +362,16 @@ public struct NaturalLanguageParser {
             computedEnd = cal.date(byAdding: .day, value: 1, to: computedStart) ?? computedStart.addingTimeInterval(86400)
             dateOrTimeChanged = true
         } else {
+            if let relSec = patchRelativeOffset, explicitStartTime == nil {
+                let minuteBase = cal.date(bySetting: .second, value: 0, of: referenceDate) ?? referenceDate
+                computedStart = minuteBase.addingTimeInterval(relSec)
+                computedEnd = computedStart.addingTimeInterval(explicitDuration ?? (item.kind == .reminder ? 0 : existingDuration))
+                dateOrTimeChanged = true
+                if item.isAllDay && patch.newIsAllDay == nil {
+                    patch.newIsAllDay = false
+                }
+            }
+
             if let newDay = explicitDate {
                 let dayComps = cal.dateComponents([.year, .month, .day], from: newDay)
                 var startComps = cal.dateComponents([.hour, .minute, .second], from: computedStart)
@@ -675,6 +713,48 @@ public struct NaturalLanguageParser {
         return (seconds, remaining)
     }
 
+    private func extractRelativeTimeOffset(from text: String) -> (seconds: TimeInterval?, remaining: String) {
+        let wordNums = #"half\s+(?:a|an)|(?:twenty|thirty|forty|fifty)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine))?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|sixty"#
+        let numericPat = #"\bin\s+(\d+(?:\.\d+)?)\s*(minutes?|mins?|min|m|hours?|hrs?|hr|h)\b"#
+        let spokenPat = "\\bin\\s+(\(wordNums))\\s+(minutes?|mins?|min|hours?|hrs?|hr)\\b"
+
+        for pat in [numericPat, spokenPat] {
+            guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
+            let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            if let match = regex.firstMatch(in: text, options: [], range: nsRange),
+               let fullRange = Range(match.range, in: text),
+               let numRange = Range(match.range(at: 1), in: text),
+               let unitRange = Range(match.range(at: 2), in: text),
+               let qty = parseSpokenNumber(String(text[numRange])) {
+                let unit = text[unitRange].lowercased()
+                let multiplier: TimeInterval = unit.hasPrefix("h") ? 3600 : 60
+                var remaining = text
+                remaining.replaceSubrange(fullRange, with: " ")
+                return (round(qty * multiplier), remaining)
+            }
+        }
+        return (nil, text)
+    }
+
+    private func parseSpokenNumber(_ raw: String) -> Double? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let val = Double(s) { return val }
+        if s.hasPrefix("half") { return 0.5 }
+        let single: [String: Double] = [
+            "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+            "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+            "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
+            "forty": 40, "fifty": 50, "sixty": 60
+        ]
+        if let direct = single[s] { return direct }
+        let parts = s.replacingOccurrences(of: "-", with: " ").split(separator: " ").map(String.init)
+        if parts.count == 2, let tens = single[parts[0]], let ones = single[parts[1]] {
+            return tens + ones
+        }
+        return nil
+    }
+
     private func extractUntilTime(from text: String) -> (time: (hour: Int, minute: Int)?, remaining: String) {
         let pat = #"\b(?:until|till)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b"#
         guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else {
@@ -801,14 +881,16 @@ public struct NaturalLanguageParser {
             }
         }
 
-        // 2. "in N days/weeks/months"
-        if let regex = try? NSRegularExpression(pattern: #"\bin\s+(\d+)\s+(day|days|week|weeks|month|months)\b"#, options: [.caseInsensitive]) {
+        // 2. "in N days/weeks/months" (digits or words like "in two days", "in a week")
+        let wordCount = #"a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|thirty|\d+"#
+        if let regex = try? NSRegularExpression(pattern: "\\bin\\s+(\(wordCount))\\s+(day|days|week|weeks|month|months)\\b", options: [.caseInsensitive]) {
             let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
             if let match = regex.firstMatch(in: text, options: [], range: nsRange),
                let fullRange = Range(match.range, in: text),
                let nRange = Range(match.range(at: 1), in: text),
                let uRange = Range(match.range(at: 2), in: text),
-               let n = Int(text[nRange]) {
+               let parsedN = parseSpokenNumber(String(text[nRange])) {
+                let n = Int(parsedN)
                 let u = text[uRange].lowercased()
                 let comp: Calendar.Component = u.hasPrefix("w") ? .weekOfYear : (u.hasPrefix("m") ? .month : .day)
                 let d = calendar.date(byAdding: comp, value: n, to: calendar.startOfDay(for: baseAnchor))

@@ -153,8 +153,31 @@ if let p = require(parser.parseQuickAdd("call @shiksha at 20:00", referenceDate:
     expect(cal.component(.hour, from: p.startDate) == 20, "expected 20h")
 }
 
+// 11. Relative time offsets ("in five minutes", "in 15m", "in an hour", "in half an hour")
+do {
+    let ref = makeRef(2026, 12, 7, 21, 52)
+    if let p1 = require(parser.parseQuickAdd("remind me to call @Shiksha in five minutes", referenceDate: ref, calendar: cal), "in five minutes") {
+        expect(p1.kind == .reminder, "expected reminder")
+        expect(p1.title == "Call", "title was \(p1.title)")
+        expect(p1.personQueries.first?.query == "Shiksha", "expected Shiksha")
+        expect(cal.component(.hour, from: p1.startDate) == 21, "expected 21h")
+        expect(cal.component(.minute, from: p1.startDate) == 57, "expected 57m, got \(cal.component(.minute, from: p1.startDate))")
+    }
+    if let p2 = require(parser.parseQuickAdd("remind me in 15 minutes to stretch", referenceDate: ref, calendar: cal), "remind me in 15m to") {
+        expect(p2.kind == .reminder, "expected reminder")
+        expect(p2.title == "Stretch", "title was \(p2.title)")
+        expect(cal.component(.hour, from: p2.startDate) == 22, "expected 22h")
+        expect(cal.component(.minute, from: p2.startDate) == 7, "expected 07m")
+    }
+    if let p3 = require(parser.parseQuickAdd("coffee break in half an hour", referenceDate: ref, calendar: cal), "half hour") {
+        expect(p3.title == "coffee break", "title was \(p3.title)")
+        expect(cal.component(.hour, from: p3.startDate) == 22, "expected 22h")
+        expect(cal.component(.minute, from: p3.startDate) == 22, "expected 22m")
+    }
+}
+
 if failures > 0 {
     fputs("❌ \(failures) test assertion(s) failed.\n", stderr)
     exit(1)
 }
-print("✅ All ProntoCore tests passed (10 test suites).")
+print("✅ All ProntoCore tests passed (11 test suites).")
