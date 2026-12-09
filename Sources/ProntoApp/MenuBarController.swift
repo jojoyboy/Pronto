@@ -381,6 +381,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if event.keyCode == 53 && mods.isEmpty {
+                if self.popoverVC?.dismissAutocompleteIfNeeded() == true {
+                    return nil
+                }
                 if self.viewModel.selectedItem != nil {
                     self.viewModel.closeItemDetail()
                     self.popoverVC?.refreshAll()

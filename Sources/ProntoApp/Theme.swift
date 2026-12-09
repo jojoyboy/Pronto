@@ -137,7 +137,8 @@ final class PillButton: NSView {
         symbolSize: CGFloat = 10.5,
         font: NSFont = .systemFont(ofSize: 11, weight: .semibold),
         horizontalPadding: CGFloat = 8,
-        verticalPadding: CGFloat = 4
+        verticalPadding: CGFloat = 4,
+        truncatesTitle: Bool = false
     ) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -159,6 +160,7 @@ final class PillButton: NSView {
             iconView.image = img
             iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .semibold)
             iconView.setContentHuggingPriority(.required, for: .horizontal)
+            iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
             stack.addArrangedSubview(iconView)
         }
 
@@ -166,14 +168,14 @@ final class PillButton: NSView {
             titleLabel.stringValue = title
             titleLabel.font = font
             titleLabel.lineBreakMode = .byTruncatingTail
-            titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-            titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            titleLabel.setContentHuggingPriority(truncatesTitle ? .init(1) : .required, for: .horizontal)
+            titleLabel.setContentCompressionResistancePriority(truncatesTitle ? .defaultLow : .required, for: .horizontal)
             stack.addArrangedSubview(titleLabel)
         }
 
-        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(truncatesTitle ? .init(1) : .required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(truncatesTitle ? .defaultLow : .required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
     }
 

@@ -25,7 +25,13 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
 
     private var helpPopover: NSPopover?
     private var timeEditorPopover: NSPopover?
+    private var personEditorPopover: NSPopover?
     private var notesHeightConstraint: NSLayoutConstraint!
+    private var highlightedAutocompleteIndex: Int = 0
+    private var autocompleteDismissed: Bool = false
+
+    var cardAnchorView: NSView { card }
+    var autocompleteOverlayView: NSView { autocompleteBox }
 
     override var isFlipped: Bool { true }
 
@@ -93,7 +99,11 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
         mainField.drawsBackground = false
         mainField.focusRingType = .none
         mainField.delegate = self
-        mainField.lineBreakMode = .byTruncatingTail
+        mainField.usesSingleLineMode = true
+        mainField.cell?.isScrollable = true
+        mainField.lineBreakMode = .byClipping
+        mainField.setContentHuggingPriority(.init(1), for: .horizontal)
+        mainField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         mainField.translatesAutoresizingMaskIntoConstraints = false
         topRow.addSubview(mainField)
 
@@ -172,10 +182,15 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
         }
         rootStack.addArrangedSubview(hintsStack)
 
-        // Autocomplete box
+        // Floating Autocomplete overlay (attached inside PopoverViewController above mainStack so layout never shifts)
         autocompleteBox.cornerRadius = 9
         autocompleteBox.borderWidth = 1
         autocompleteBox.isHidden = true
+        autocompleteBox.wantsLayer = true
+        autocompleteBox.layer?.shadowColor = NSColor.black.cgColor
+        autocompleteBox.layer?.shadowOpacity = 0.20
+        autocompleteBox.layer?.shadowRadius = 10
+        autocompleteBox.layer?.shadowOffset = CGSize(width: 0, height: -4)
         autocompleteBox.translatesAutoresizingMaskIntoConstraints = false
         autocompleteStack.orientation = .vertical
         autocompleteStack.spacing = 2
@@ -187,8 +202,6 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
             autocompleteStack.trailingAnchor.constraint(equalTo: autocompleteBox.trailingAnchor, constant: -5),
             autocompleteStack.bottomAnchor.constraint(equalTo: autocompleteBox.bottomAnchor, constant: -5)
         ])
-        rootStack.addArrangedSubview(autocompleteBox)
-        autocompleteBox.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Live Draft / Patch Preview Box
         previewBox.cornerRadius = 10
@@ -319,39 +332,59 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
         rebuildPreview()
     }
 
+    func dismissAutocompleteIfOpen() -> Bool {
+        guard !autocompleteBox.isHidden else { return false }
+        autocompleteDismissed = true
+        autocompleteBox.isHidden = true
+        return true
+    }
+
     private func rebuildAutocomplete() {
         autocompleteStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let options = (vm.selectedItem == nil) ? vm.autocompleteOptions : []
+        let options = (vm.selectedItem == nil && !autocompleteDismissed) ? vm.autocompleteOptions : []
         autocompleteBox.isHidden = options.isEmpty
+        if options.isEmpty {
+            highlightedAutocompleteIndex = 0
+            return
+        }
+        highlightedAutocompleteIndex = min(max(0, highlightedAutocompleteIndex), options.count - 1)
         autocompleteBox.fillColor = ProntoTheme.cardBackground(self)
         autocompleteBox.borderColor = ProntoTheme.subtleBorder(self)
+        autocompleteBox.layer?.shadowOpacity = ProntoTheme.isDark(self) ? 0.36 : 0.14
 
         let scale = vm.settings.textSize.scale
         for (index, opt) in options.enumerated() {
             let sub = opt.subtitle.map { "  (\($0))" } ?? ""
+            let isSelected = (index == highlightedAutocompleteIndex)
             let pill = PillButton(
                 title: "\(opt.displayTitle)\(sub)",
                 symbolName: opt.colorHex != nil ? "circle.fill" : "person.crop.circle.fill",
                 symbolSize: 10 * scale,
-                font: .systemFont(ofSize: 12 * scale, weight: .medium),
+                font: .systemFont(ofSize: 12 * scale, weight: isSelected ? .semibold : .medium),
                 horizontalPadding: 8,
-                verticalPadding: 5
+                verticalPadding: 5,
+                truncatesTitle: true
             )
-            pill.fillColor = .clear
-            pill.hoverColor = ProntoTheme.primaryText(self).withAlphaComponent(0.06)
+            pill.fillColor = isSelected ? ProntoTheme.primaryText(self).withAlphaComponent(0.11) : .clear
+            pill.hoverColor = ProntoTheme.primaryText(self).withAlphaComponent(0.08)
             pill.textColor = ProntoTheme.primaryText(self)
             pill.cornerRadius = 6
             pill.onClick = { [weak self] in
-                guard let self else { return }
-                let opts = self.vm.autocompleteOptions
-                guard index < opts.count else { return }
-                self.vm.applyAutocomplete(opts[index])
-                self.refresh()
-                self.focusMainField()
+                self?.commitAutocomplete(at: index)
             }
             autocompleteStack.addArrangedSubview(pill)
             pill.widthAnchor.constraint(equalTo: autocompleteStack.widthAnchor).isActive = true
         }
+    }
+
+    private func commitAutocomplete(at index: Int) {
+        let opts = vm.autocompleteOptions
+        guard index >= 0 && index < opts.count else { return }
+        vm.applyAutocomplete(opts[index])
+        highlightedAutocompleteIndex = 0
+        autocompleteDismissed = false
+        refresh()
+        focusMainField()
     }
 
     private func rebuildPreview() {
@@ -552,34 +585,60 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
             }
             metaRow.addArrangedSubview(recChip)
             previewStack.addArrangedSubview(metaRow)
+            metaRow.widthAnchor.constraint(lessThanOrEqualTo: previewStack.widthAnchor).isActive = true
 
-            // Row 3: people & Invite pills
-            if !draft.personQueries.isEmpty {
-                let peopleRow = NSStackView()
-                peopleRow.orientation = .horizontal
-                peopleRow.spacing = 6
-                for person in draft.personQueries {
-                    let pillColor = person.shouldInvite ? ProntoTheme.mint : ProntoTheme.secondaryText(self)
-                    let pill = PillButton(
-                        title: "\(person.query) · \(person.shouldInvite ? "Invite" : "Link only")",
-                        symbolName: person.shouldInvite ? "checkmark" : "plus",
-                        symbolSize: 9.5 * scale,
-                        font: .systemFont(ofSize: 10.5 * scale, weight: .semibold),
-                        horizontalPadding: 8,
-                        verticalPadding: 3
-                    )
-                    pill.fillColor = person.shouldInvite
-                        ? ProntoTheme.mint.withAlphaComponent(0.18)
-                        : ProntoTheme.primaryText(self).withAlphaComponent(0.07)
-                    pill.textColor = pillColor
-                    pill.toolTip = "Click or press ⌘I to toggle invite"
-                    pill.onClick = { [weak self] in
-                        self?.vm.togglePersonInvite(person.id)
-                        self?.refresh()
-                    }
-                    peopleRow.addArrangedSubview(pill)
+            // Row 3: editable @ contact pills + Add Person button
+            let people = vm.draftPeople
+            let peopleRow = NSStackView()
+            peopleRow.orientation = .horizontal
+            peopleRow.alignment = .centerY
+            peopleRow.spacing = 6
+            for person in people {
+                let pillColor = person.shouldInvite ? ProntoTheme.mint : ProntoTheme.secondaryText(self)
+                let pill = PillButton(
+                    title: "\(person.displayName) · \(person.shouldInvite ? "Invite" : "Link")",
+                    symbolName: person.shouldInvite ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
+                    symbolSize: 10 * scale,
+                    font: .systemFont(ofSize: 10.5 * scale, weight: .semibold),
+                    horizontalPadding: 7,
+                    verticalPadding: 3,
+                    truncatesTitle: true
+                )
+                pill.fillColor = person.shouldInvite
+                    ? ProntoTheme.mint.withAlphaComponent(0.18)
+                    : ProntoTheme.primaryText(self).withAlphaComponent(0.07)
+                pill.hoverColor = person.shouldInvite
+                    ? ProntoTheme.mint.withAlphaComponent(0.28)
+                    : ProntoTheme.primaryText(self).withAlphaComponent(0.14)
+                pill.textColor = pillColor
+                pill.toolTip = "Click to change contact, edit name/email, or remove"
+                pill.onClick = { [weak self] in
+                    self?.toggleDraftPersonPopover(anchor: pill, editing: person)
                 }
+                peopleRow.addArrangedSubview(pill)
+            }
+
+            let addPersonBtn = PillButton(
+                title: people.isEmpty ? "Person" : "",
+                symbolName: "person.badge.plus",
+                symbolSize: 10 * scale,
+                font: .systemFont(ofSize: 10.5 * scale, weight: .medium),
+                horizontalPadding: 6,
+                verticalPadding: 3
+            )
+            addPersonBtn.fillColor = ProntoTheme.primaryText(self).withAlphaComponent(0.05)
+            addPersonBtn.hoverColor = ProntoTheme.primaryText(self).withAlphaComponent(0.12)
+            addPersonBtn.textColor = ProntoTheme.secondaryText(self)
+            addPersonBtn.toolTip = "Add or pick a contact"
+            addPersonBtn.onClick = { [weak self] in
+                self?.toggleDraftPersonPopover(anchor: addPersonBtn, editing: nil)
+            }
+            if people.isEmpty {
+                metaRow.addArrangedSubview(addPersonBtn)
+            } else {
+                peopleRow.addArrangedSubview(addPersonBtn)
                 previewStack.addArrangedSubview(peopleRow)
+                peopleRow.widthAnchor.constraint(lessThanOrEqualTo: previewStack.widthAnchor).isActive = true
             }
             return
         }
@@ -677,9 +736,56 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
         timeEditorPopover = pop
     }
 
+    private func toggleDraftPersonPopover(anchor: NSView, editing: DraftPersonDisplay?) {
+        if let pop = personEditorPopover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.delegate = self
+        let vc = DraftPersonEditorViewController(
+            contacts: vm.contacts,
+            person: editing,
+            onSave: { [weak self] name, email, phone, shouldInvite in
+                pop.performClose(nil)
+                guard let self else { return }
+                if let editing {
+                    self.vm.updateDraftPerson(
+                        id: editing.id,
+                        isCustomAdded: editing.isCustomAdded,
+                        displayName: name,
+                        email: email,
+                        phone: phone,
+                        shouldInvite: shouldInvite
+                    )
+                } else {
+                    self.vm.addCustomDraftPerson(
+                        displayName: name,
+                        email: email,
+                        phone: phone,
+                        shouldInvite: shouldInvite
+                    )
+                }
+                self.refresh()
+            },
+            onRemove: editing == nil ? nil : { [weak self] in
+                pop.performClose(nil)
+                guard let self, let editing else { return }
+                self.vm.removeDraftPerson(id: editing.id, isCustomAdded: editing.isCustomAdded)
+                self.refresh()
+            }
+        )
+        pop.contentViewController = vc
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        personEditorPopover = pop
+    }
+
     func popoverDidClose(_ notification: Notification) {
         if (notification.object as? NSPopover) === timeEditorPopover {
             timeEditorPopover = nil
+        } else if (notification.object as? NSPopover) === personEditorPopover {
+            personEditorPopover = nil
         }
     }
 
@@ -709,6 +815,7 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
             vm.setDraftTitle(previewTitleField.stringValue)
             return
         }
+        autocompleteDismissed = false
         if vm.selectedItem != nil {
             vm.changeText = mainField.stringValue
         } else {
@@ -727,6 +834,33 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NS
             }
             return false
         }
+
+        if vm.selectedItem == nil && !autocompleteBox.isHidden {
+            let options = vm.autocompleteOptions
+            if !options.isEmpty {
+                if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                    highlightedAutocompleteIndex = min(options.count - 1, highlightedAutocompleteIndex + 1)
+                    rebuildAutocomplete()
+                    return true
+                }
+                if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                    highlightedAutocompleteIndex = max(0, highlightedAutocompleteIndex - 1)
+                    rebuildAutocomplete()
+                    return true
+                }
+                if commandSelector == #selector(NSResponder.insertNewline(_:))
+                    || commandSelector == #selector(NSResponder.insertTab(_:)) {
+                    textView.unmarkText()
+                    commitAutocomplete(at: highlightedAutocompleteIndex)
+                    return true
+                }
+                if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                    _ = dismissAutocompleteIfOpen()
+                    return true
+                }
+            }
+        }
+
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             textView.unmarkText()
             if vm.selectedItem != nil {
@@ -969,5 +1103,181 @@ private final class DraftTimeEditorViewController: NSViewController {
         if endPicker.dateValue > startPicker.dateValue {
             lastDuration = endPicker.dateValue.timeIntervalSince(startPicker.dateValue)
         }
+    }
+}
+
+@MainActor
+private final class DraftPersonEditorViewController: NSViewController, NSTextFieldDelegate {
+    private let contacts: ContactsService
+    private let initialPerson: DraftPersonDisplay?
+    private let onSave: (String, String?, String?, Bool) -> Void
+    private let onRemove: (() -> Void)?
+
+    private let nameField = NSTextField()
+    private let emailField = NSTextField()
+    private let inviteCheckbox = NSButton(checkboxWithTitle: "Include / Invite person", target: nil, action: nil)
+    private let matchesStack = NSStackView()
+    private var selectedPhone: String?
+
+    init(
+        contacts: ContactsService,
+        person: DraftPersonDisplay?,
+        onSave: @escaping (String, String?, String?, Bool) -> Void,
+        onRemove: (() -> Void)?
+    ) {
+        self.contacts = contacts
+        self.initialPerson = person
+        self.selectedPhone = person?.phone
+        self.onSave = onSave
+        self.onRemove = onRemove
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = FlippedView()
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        let titleLbl = NSTextField(labelWithString: initialPerson == nil ? "Add Contact" : "Edit Contact")
+        titleLbl.font = .systemFont(ofSize: 12, weight: .bold)
+        header.addArrangedSubview(titleLbl)
+        header.addArrangedSubview(NSView())
+        if let onRemove {
+            let removeBtn = PillButton(
+                title: "Remove",
+                symbolName: "trash",
+                symbolSize: 9.5,
+                font: .systemFont(ofSize: 10.5, weight: .semibold),
+                horizontalPadding: 7,
+                verticalPadding: 2.5
+            )
+            removeBtn.fillColor = ProntoTheme.overdueRed.withAlphaComponent(0.14)
+            removeBtn.hoverColor = ProntoTheme.overdueRed.withAlphaComponent(0.24)
+            removeBtn.textColor = ProntoTheme.overdueRed
+            removeBtn.onClick = onRemove
+            header.addArrangedSubview(removeBtn)
+        }
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        nameField.placeholderString = "Search contacts or enter name"
+        nameField.stringValue = initialPerson?.displayName ?? ""
+        nameField.bezelStyle = .roundedBezel
+        nameField.delegate = self
+        stack.addArrangedSubview(nameField)
+        nameField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        emailField.placeholderString = "Email (optional)"
+        emailField.stringValue = initialPerson?.email ?? ""
+        emailField.bezelStyle = .roundedBezel
+        stack.addArrangedSubview(emailField)
+        emailField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        inviteCheckbox.state = (initialPerson?.shouldInvite ?? true) ? .on : .off
+        stack.addArrangedSubview(inviteCheckbox)
+
+        matchesStack.orientation = .vertical
+        matchesStack.alignment = .leading
+        matchesStack.spacing = 3
+        stack.addArrangedSubview(matchesStack)
+        matchesStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let btnRow = NSStackView()
+        btnRow.orientation = .horizontal
+        let saveBtn = PillButton(
+            title: initialPerson == nil ? "Add" : "Save",
+            font: .systemFont(ofSize: 11, weight: .semibold),
+            horizontalPadding: 10,
+            verticalPadding: 4
+        )
+        saveBtn.fillColor = ProntoTheme.accent
+        saveBtn.textColor = .white
+        saveBtn.onClick = { [weak self] in self?.submit() }
+        btnRow.addArrangedSubview(NSView())
+        btnRow.addArrangedSubview(saveBtn)
+        stack.addArrangedSubview(btnRow)
+        btnRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 268),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
+        ])
+
+        reloadMatches()
+        self.view = root
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        view.window?.makeFirstResponder(nameField)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        reloadMatches()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submit()
+            return true
+        }
+        return false
+    }
+
+    private func reloadMatches() {
+        matchesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let q = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        let hits = contacts.search(q, limit: 5)
+        guard !hits.isEmpty else { return }
+
+        let hdr = NSTextField(labelWithString: "Matching Contacts")
+        hdr.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        hdr.textColor = .secondaryLabelColor
+        matchesStack.addArrangedSubview(hdr)
+
+        for hit in hits {
+            let sub = (hit.email ?? hit.phone).map { " · \($0)" } ?? ""
+            let rowBtn = PillButton(
+                title: "\(hit.fullName)\(sub)",
+                symbolName: "person.crop.circle.fill",
+                symbolSize: 10,
+                font: .systemFont(ofSize: 11, weight: .medium),
+                horizontalPadding: 7,
+                verticalPadding: 3.5,
+                truncatesTitle: true
+            )
+            rowBtn.fillColor = ProntoTheme.primaryText(view).withAlphaComponent(0.06)
+            rowBtn.hoverColor = ProntoTheme.primaryText(view).withAlphaComponent(0.13)
+            rowBtn.textColor = ProntoTheme.primaryText(view)
+            rowBtn.onClick = { [weak self] in
+                guard let self else { return }
+                self.nameField.stringValue = hit.fullName
+                self.emailField.stringValue = hit.email ?? ""
+                self.selectedPhone = hit.phone
+                self.reloadMatches()
+            }
+            matchesStack.addArrangedSubview(rowBtn)
+            rowBtn.widthAnchor.constraint(equalTo: matchesStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func submit() {
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let email = emailField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        onSave(name, email.isEmpty ? nil : email, selectedPhone, inviteCheckbox.state == .on)
     }
 }

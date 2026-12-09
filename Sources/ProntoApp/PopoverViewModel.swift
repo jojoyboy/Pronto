@@ -2,6 +2,23 @@ import AppKit
 import Foundation
 import ProntoCore
 
+struct DraftPersonEdit: Equatable {
+    var displayName: String
+    var email: String?
+    var phone: String?
+    var shouldInvite: Bool
+    var isRemoved: Bool = false
+}
+
+struct DraftPersonDisplay: Identifiable, Equatable {
+    let id: String
+    let isCustomAdded: Bool
+    var displayName: String
+    var email: String?
+    var phone: String?
+    var shouldInvite: Bool
+}
+
 struct AutocompleteOption: Identifiable, Equatable {
     enum Kind: Equatable {
         case calendar(CalendarSourceInfo)
@@ -43,8 +60,11 @@ final class PopoverViewModel {
     var customDraftIsAllDay: Bool?
     var customDraftCalendarQuery: String?
     var customDraftRecurrence: RecurrenceSpec??
+    var customPersonEdits: [String: DraftPersonEdit] = [:]
+    var addedCustomPeople: [DraftPersonDisplay] = []
     var inviteToggles: [String: Bool] = [:]
     var draftPreview: ParsedQuickAdd?
+    var draftPeople: [DraftPersonDisplay] = []
     var importedScreenshotDraft: ParsedQuickAdd?
 
     var selectedItem: CalendarItem?
@@ -139,6 +159,16 @@ final class PopoverViewModel {
     func applyAutocomplete(_ option: AutocompleteOption) {
         if let range = quickAddText.range(of: #"([/@][A-Za-z0-9._'-]*)$"#, options: .regularExpression) {
             quickAddText.replaceSubrange(range, with: option.replacementToken + " ")
+            if case .contact(let person) = option.kind {
+                let mentionKey = String(option.replacementToken.dropFirst()).lowercased()
+                customPersonEdits[mentionKey] = DraftPersonEdit(
+                    displayName: person.fullName,
+                    email: person.email,
+                    phone: person.phone,
+                    shouldInvite: true,
+                    isRemoved: false
+                )
+            }
         }
     }
 
@@ -160,6 +190,7 @@ final class PopoverViewModel {
         }
         guard var parsed = draft else {
             draftPreview = nil
+            draftPeople = []
             return
         }
         if let overrideKind {
@@ -184,15 +215,109 @@ final class PopoverViewModel {
         if let customRec = customDraftRecurrence {
             parsed.recurrence = customRec
         }
-        // Apply user's ⌘I / Invite pill overrides
-        parsed.personQueries = parsed.personQueries.map { person in
-            var copy = person
-            if let override = inviteToggles[person.id] {
-                copy.shouldInvite = override
-            }
-            return copy
+        // Apply user's ⌘I / Invite pill overrides & edited contact selections
+        let builtPeople = buildDraftPeople(from: parsed)
+        draftPeople = builtPeople
+        parsed.personQueries = builtPeople.map { entry in
+            PersonMention(query: entry.displayName, shouldInvite: entry.shouldInvite)
         }
         draftPreview = parsed
+    }
+
+    private func buildDraftPeople(from draft: ParsedQuickAdd) -> [DraftPersonDisplay] {
+        var result: [DraftPersonDisplay] = []
+        for person in draft.personQueries {
+            if let edit = customPersonEdits[person.id] {
+                if edit.isRemoved { continue }
+                result.append(DraftPersonDisplay(
+                    id: person.id,
+                    isCustomAdded: false,
+                    displayName: edit.displayName,
+                    email: edit.email,
+                    phone: edit.phone,
+                    shouldInvite: inviteToggles[person.id] ?? edit.shouldInvite
+                ))
+            } else {
+                let matched = contacts.resolveFirst(matching: person.query)
+                result.append(DraftPersonDisplay(
+                    id: person.id,
+                    isCustomAdded: false,
+                    displayName: matched?.fullName ?? person.query,
+                    email: matched?.email,
+                    phone: matched?.phone,
+                    shouldInvite: inviteToggles[person.id] ?? person.shouldInvite
+                ))
+            }
+        }
+        for custom in addedCustomPeople {
+            if customPersonEdits[custom.id]?.isRemoved == true { continue }
+            var copy = custom
+            if let toggle = inviteToggles[custom.id] {
+                copy.shouldInvite = toggle
+            }
+            result.append(copy)
+        }
+        return result
+    }
+
+    func updateDraftPerson(
+        id: String,
+        isCustomAdded: Bool,
+        displayName: String,
+        email: String?,
+        phone: String?,
+        shouldInvite: Bool
+    ) {
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        if isCustomAdded, let idx = addedCustomPeople.firstIndex(where: { $0.id == id }) {
+            addedCustomPeople[idx].displayName = cleanName
+            addedCustomPeople[idx].email = email
+            addedCustomPeople[idx].phone = phone
+            addedCustomPeople[idx].shouldInvite = shouldInvite
+        } else {
+            customPersonEdits[id] = DraftPersonEdit(
+                displayName: cleanName,
+                email: email,
+                phone: phone,
+                shouldInvite: shouldInvite,
+                isRemoved: false
+            )
+        }
+        inviteToggles[id] = shouldInvite
+        recomputeDraft()
+    }
+
+    func removeDraftPerson(id: String, isCustomAdded: Bool) {
+        if isCustomAdded {
+            addedCustomPeople.removeAll { $0.id == id }
+        } else {
+            let existing = customPersonEdits[id]
+            customPersonEdits[id] = DraftPersonEdit(
+                displayName: existing?.displayName ?? id,
+                email: existing?.email,
+                phone: existing?.phone,
+                shouldInvite: false,
+                isRemoved: true
+            )
+        }
+        inviteToggles.removeValue(forKey: id)
+        recomputeDraft()
+    }
+
+    func addCustomDraftPerson(displayName: String, email: String?, phone: String?, shouldInvite: Bool) {
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        let entry = DraftPersonDisplay(
+            id: "custom-\(UUID().uuidString)",
+            isCustomAdded: true,
+            displayName: cleanName,
+            email: email,
+            phone: phone,
+            shouldInvite: shouldInvite
+        )
+        addedCustomPeople.append(entry)
+        recomputeDraft()
     }
 
     func setDraftTitle(_ title: String) {
@@ -226,6 +351,8 @@ final class PopoverViewModel {
         customDraftIsAllDay = nil
         customDraftCalendarQuery = nil
         customDraftRecurrence = nil
+        customPersonEdits = [:]
+        addedCustomPeople = []
     }
 
     func recomputePatch() {
@@ -259,9 +386,9 @@ final class PopoverViewModel {
     }
 
     func toggleAllInvitesShortcut() {
-        guard let draft = draftPreview, !draft.personQueries.isEmpty else { return }
-        let anyOff = draft.personQueries.contains(where: { !$0.shouldInvite })
-        for p in draft.personQueries {
+        guard !draftPeople.isEmpty else { return }
+        let anyOff = draftPeople.contains(where: { !$0.shouldInvite })
+        for p in draftPeople {
             inviteToggles[p.id] = anyOff
         }
         recomputeDraft()
@@ -271,10 +398,14 @@ final class PopoverViewModel {
 
     func submitQuickAdd() async {
         guard let draft = draftPreview else { return }
-        let resolvedContacts = draft.personQueries.compactMap { mention -> ContactMatch? in
-            if mention.shouldInvite {
-                return contacts.resolveFirst(matching: mention.query)
-                    ?? ContactMatch(id: mention.query, fullName: mention.query, email: nil)
+        let resolvedContacts = draftPeople.compactMap { person -> ContactMatch? in
+            if person.shouldInvite {
+                return ContactMatch(
+                    id: person.id,
+                    fullName: person.displayName,
+                    email: person.email,
+                    phone: person.phone
+                )
             }
             return nil
         }
@@ -306,6 +437,7 @@ final class PopoverViewModel {
         inviteToggles = [:]
         importedScreenshotDraft = nil
         draftPreview = nil
+        draftPeople = []
         if changedMonth {
             await eventKit.refresh(anchorMonth: created.startDate)
         }

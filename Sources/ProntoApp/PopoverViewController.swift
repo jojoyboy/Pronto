@@ -41,6 +41,7 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopo
     private var itemsObserver: NSObjectProtocol?
     private var refreshObserver: NSObjectProtocol?
     private var filterPopover: NSPopover?
+    private var widthConstraint: NSLayoutConstraint?
 
     init(
         vm: PopoverViewModel,
@@ -183,8 +184,14 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopo
         mainStack.spacing = 0
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(mainStack)
+        let autoOverlay = quickAddBar.autocompleteOverlayView
+        rootView.addSubview(autoOverlay)
+
+        let wc = rootView.widthAnchor.constraint(equalToConstant: vm.settings.textSize.popoverWidth)
+        self.widthConstraint = wc
 
         NSLayoutConstraint.activate([
+            wc,
             mainStack.topAnchor.constraint(equalTo: rootView.topAnchor),
             mainStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             mainStack.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
@@ -195,7 +202,11 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopo
             toastWrap.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             footerRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             resizeHandle.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            resizeHandle.heightAnchor.constraint(equalToConstant: 12)
+            resizeHandle.heightAnchor.constraint(equalToConstant: 12),
+
+            autoOverlay.topAnchor.constraint(equalTo: quickAddBar.cardAnchorView.bottomAnchor, constant: 4),
+            autoOverlay.leadingAnchor.constraint(equalTo: quickAddBar.leadingAnchor),
+            autoOverlay.trailingAnchor.constraint(equalTo: quickAddBar.trailingAnchor)
         ])
 
         bindObservers()
@@ -364,7 +375,12 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopo
         return false
     }
 
+    func dismissAutocompleteIfNeeded() -> Bool {
+        quickAddBar.dismissAutocompleteIfOpen()
+    }
+
     func refreshAll() {
+        widthConstraint?.constant = vm.settings.textSize.popoverWidth
         switch vm.settings.theme {
         case .system: view.window?.appearance = nil
         case .light: view.window?.appearance = NSAppearance(named: .aqua)
