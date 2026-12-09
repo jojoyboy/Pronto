@@ -449,19 +449,12 @@ final class ItemDetailView: NSView {
         let t = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let loc = locationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let n = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            await vm.eventKit.updateItemFields(
-                item,
-                title: t.isEmpty ? item.title : t,
-                location: loc.isEmpty ? nil : loc,
-                notes: n.isEmpty ? nil : n
-            )
-            if let refreshed = vm.eventKit.allItems.first(where: { $0.id == item.id }) {
-                vm.selectedItem = refreshed
-            }
-            vm.showNotice("Saved “\(t.isEmpty ? item.title : t)”")
-            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
-        }
+        vm.requestSaveFields(
+            item,
+            title: t.isEmpty ? item.title : t,
+            location: loc.isEmpty ? nil : loc,
+            notes: n.isEmpty ? nil : n
+        )
     }
 
     private func deleteClicked() {

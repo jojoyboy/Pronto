@@ -434,12 +434,41 @@ final class PopoverViewController: NSViewController, NSTextFieldDelegate, NSPopo
         }
 
         // Footer items
+        footerCapsule.material = ProntoTheme.reduceTransparency ? .contentBackground : .popover
+        footerCapsule.layer?.backgroundColor = ProntoTheme.reduceTransparency ? ProntoTheme.cardBackground(rootView).cgColor : nil
+        gearGlass.material = ProntoTheme.reduceTransparency ? .contentBackground : .popover
+        gearGlass.layer?.backgroundColor = ProntoTheme.reduceTransparency ? ProntoTheme.cardBackground(rootView).cgColor : nil
         let scale = vm.settings.textSize.scale
         calPill.refreshStyle(scale: scale, active: false)
         remPill.refreshStyle(scale: scale, active: false)
         searchPill.refreshStyle(scale: scale, active: vm.isSearchMode)
         let summary = calendarFilterSummary()
         groupPill.configure(name: summary.label, dotHexes: summary.dotHexes, scale: scale)
+
+        // Repeating event scope prompt ("This Event Only" vs "All Future Events")
+        if let prompt = vm.pendingRecurrencePrompt {
+            vm.pendingRecurrencePrompt = nil
+            let alert = NSAlert()
+            alert.messageText = prompt.isDelete
+                ? "Delete repeating event “\(prompt.itemTitle)”?"
+                : "Change repeating event “\(prompt.itemTitle)”?"
+            if prompt.isDelete && prompt.hasAttendees {
+                alert.informativeText = "This event has invitees. Do you want to delete only this occurrence, or this and all future occurrences?"
+            } else if prompt.isDelete {
+                alert.informativeText = "Do you want to delete only this occurrence, or this and all future occurrences?"
+            } else {
+                alert.informativeText = "Do you want to change only this occurrence, or this and all future occurrences?"
+            }
+            alert.addButton(withTitle: "This Event Only")
+            alert.addButton(withTitle: "All Future Events")
+            alert.addButton(withTitle: "Cancel")
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                prompt.onChoose(.thisEvent)
+            } else if response == .alertSecondButtonReturn {
+                prompt.onChoose(.futureEvents)
+            }
+        }
 
         // Confirm delete alert if pending
         if let item = vm.confirmDeleteItem {
@@ -692,6 +721,15 @@ private final class FooterActionButton: NSView {
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         }
     }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { toolTip ?? label.stringValue }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onClick else { return false }
+        onClick()
+        return true
+    }
 }
 
 private final class FooterGroupButton: NSView {
@@ -774,6 +812,16 @@ private final class FooterGroupButton: NSView {
             ProntoTheme.primaryText(self).withAlphaComponent(0.07).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "Calendar filter: \(label.stringValue)" }
+    override func accessibilityHelp() -> String? { toolTip }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onClick else { return false }
+        onClick()
+        return true
     }
 }
 

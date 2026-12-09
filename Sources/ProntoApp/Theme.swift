@@ -22,8 +22,17 @@ enum ProntoTheme {
         isDark(view) ? NSColor(hex: "#2C1D2B") : NSColor(hex: "#FDF1E4")
     }
 
+    static var increaseContrast: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    static var reduceTransparency: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
     static func subtleBorder(_ view: NSView? = nil) -> NSColor {
-        isDark(view) ? NSColor.white.withAlphaComponent(0.11) : NSColor(hex: "#1D1410").withAlphaComponent(0.09)
+        let baseAlpha: CGFloat = increaseContrast ? 0.28 : (isDark(view) ? 0.11 : 0.09)
+        return isDark(view) ? NSColor.white.withAlphaComponent(baseAlpha) : NSColor(hex: "#1D1410").withAlphaComponent(baseAlpha)
     }
 
     static func primaryText(_ view: NSView? = nil) -> NSColor {
@@ -31,7 +40,8 @@ enum ProntoTheme {
     }
 
     static func secondaryText(_ view: NSView? = nil) -> NSColor {
-        isDark(view) ? NSColor(hex: "#FFF3EA").withAlphaComponent(0.62) : NSColor(hex: "#1D1410").withAlphaComponent(0.56)
+        let alpha: CGFloat = increaseContrast ? 0.85 : (isDark(view) ? 0.62 : 0.56)
+        return isDark(view) ? NSColor(hex: "#FFF3EA").withAlphaComponent(alpha) : NSColor(hex: "#1D1410").withAlphaComponent(alpha)
     }
 
     static let accent = NSColor(hex: "#FF613D")
@@ -214,6 +224,18 @@ final class PillButton: NSView {
         if bounds.contains(pt) {
             onClick?()
         }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        titleLabel.stringValue.isEmpty ? toolTip : titleLabel.stringValue
+    }
+    override func accessibilityHelp() -> String? { toolTip }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onClick else { return false }
+        onClick()
+        return true
     }
 
     override func draw(_ dirtyRect: NSRect) {

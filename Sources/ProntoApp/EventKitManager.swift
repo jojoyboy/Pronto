@@ -500,7 +500,7 @@ final class EventKitManager {
         return nil
     }
 
-    func applyPatch(_ patch: ParsedPatch, to item: CalendarItem) async -> CalendarItem? {
+    func applyPatch(_ patch: ParsedPatch, to item: CalendarItem, span: EKSpan = .thisEvent) async -> CalendarItem? {
         guard patch.hasChanges else { return item }
         let snapshot = item
 
@@ -534,7 +534,7 @@ final class EventKitManager {
             return updated
         }
 
-        if item.kind == .event, let ev = store.event(withIdentifier: item.id) {
+        if item.kind == .event, let ev = ekEvent(matching: item) {
             let oldTitle = ev.title
             let oldStart = ev.startDate
             let oldEnd = ev.endDate
@@ -563,10 +563,13 @@ final class EventKitManager {
                 ev.alarms = alertOpt.map { [EKAlarm(relativeOffset: -abs($0))] } ?? []
             }
             do {
-                try store.save(ev, span: .thisEvent, commit: true)
+                try store.save(ev, span: span, commit: true)
                 let id = ev.eventIdentifier
+                let newStart = ev.startDate ?? snapshot.startDate
                 pushUndo(UndoEntry(message: "Updated “\(ev.title ?? snapshot.title)”") { [weak self] in
-                    guard let self, let id, let target = self.store.event(withIdentifier: id) else { return }
+                    guard let self, let id else { return }
+                    let target = self.ekEvent(id: id, near: newStart) ?? self.store.event(withIdentifier: id)
+                    guard let target else { return }
                     target.title = oldTitle
                     target.startDate = oldStart
                     target.endDate = oldEnd
@@ -575,7 +578,7 @@ final class EventKitManager {
                     target.calendar = oldCal
                     target.recurrenceRules = oldRules
                     target.alarms = oldAlarms
-                    try? self.store.save(target, span: .thisEvent, commit: true)
+                    try? self.store.save(target, span: span, commit: true)
                     await self.refresh(anchorMonth: self.visibleAnchorMonth)
                 })
                 await refresh(anchorMonth: visibleAnchorMonth)
@@ -634,7 +637,8 @@ final class EventKitManager {
         _ item: CalendarItem,
         title: String,
         location: String?,
-        notes: String?
+        notes: String?,
+        span: EKSpan = .thisEvent
     ) async {
         if isSampleMode {
             guard let idx = sampleItems.firstIndex(where: { $0.id == item.id }) else { return }
@@ -653,21 +657,23 @@ final class EventKitManager {
             return
         }
 
-        if item.kind == .event, let ev = store.event(withIdentifier: item.id) {
+        if item.kind == .event, let ev = ekEvent(matching: item) {
             let oldTitle = ev.title
             let oldLoc = ev.location
             let oldNotes = ev.notes
             ev.title = title
             ev.location = location
             ev.notes = notes
-            try? store.save(ev, span: .thisEvent, commit: true)
+            try? store.save(ev, span: span, commit: true)
             let id = ev.eventIdentifier
             pushUndo(UndoEntry(message: "Saved “\(title)”") { [weak self] in
-                guard let self, let id, let target = self.store.event(withIdentifier: id) else { return }
+                guard let self, let id else { return }
+                let target = self.ekEvent(id: id, near: item.startDate) ?? self.store.event(withIdentifier: id)
+                guard let target else { return }
                 target.title = oldTitle
                 target.location = oldLoc
                 target.notes = oldNotes
-                try? self.store.save(target, span: .thisEvent, commit: true)
+                try? self.store.save(target, span: span, commit: true)
                 await self.refresh(anchorMonth: self.visibleAnchorMonth)
             })
             await refresh(anchorMonth: visibleAnchorMonth)
@@ -737,7 +743,7 @@ final class EventKitManager {
         undoBannerMessage = "Snoozed “\(item.title)” to \(option.rawValue.lowercased())"
     }
 
-    func moveItem(_ item: CalendarItem, toDay targetDay: Date) async {
+    func moveItem(_ item: CalendarItem, toDay targetDay: Date, span: EKSpan = .thisEvent) async {
         guard !item.isSpecialDay && !item.isBirthday else { return }
         let cal = Calendar.current
         let dayComps = cal.dateComponents([.year, .month, .day], from: targetDay)
@@ -748,11 +754,11 @@ final class EventKitManager {
         guard let newStart = cal.date(from: startComps) else { return }
         let newEnd = newStart.addingTimeInterval(item.duration)
         let patch = ParsedPatch(newStartDate: newStart, newEndDate: newEnd)
-        _ = await applyPatch(patch, to: item)
+        _ = await applyPatch(patch, to: item, span: span)
         undoBannerMessage = "Moved “\(item.title)”"
     }
 
-    func deleteItem(_ item: CalendarItem) async {
+    func deleteItem(_ item: CalendarItem, span: EKSpan = .thisEvent) async {
         guard !item.isSpecialDay && !item.isBirthday else { return }
         if isSampleMode {
             guard let idx = sampleItems.firstIndex(where: { $0.id == item.id }) else { return }
@@ -765,7 +771,7 @@ final class EventKitManager {
             return
         }
 
-        if item.kind == .event, let ev = store.event(withIdentifier: item.id) {
+        if item.kind == .event, let ev = ekEvent(matching: item) {
             let title = ev.title ?? item.title
             let start = ev.startDate
             let end = ev.endDate
@@ -773,7 +779,8 @@ final class EventKitManager {
             let loc = ev.location
             let notes = ev.notes
             let cal = ev.calendar
-            try? store.remove(ev, span: .thisEvent, commit: true)
+            let rules = (span == .futureEvents) ? ev.recurrenceRules : nil
+            try? store.remove(ev, span: span, commit: true)
             pushUndo(UndoEntry(message: "Deleted “\(title)”") { [weak self] in
                 guard let self else { return }
                 let restored = EKEvent(eventStore: self.store)
@@ -784,7 +791,8 @@ final class EventKitManager {
                 restored.location = loc
                 restored.notes = notes
                 restored.calendar = cal
-                try? self.store.save(restored, span: .thisEvent, commit: true)
+                restored.recurrenceRules = rules
+                try? self.store.save(restored, span: span, commit: true)
                 await self.refresh(anchorMonth: self.visibleAnchorMonth)
             })
             await refresh(anchorMonth: visibleAnchorMonth)
@@ -846,7 +854,7 @@ final class EventKitManager {
             allItems[idx].selfInvitationStatus = status
         }
 
-        if let ev = store.event(withIdentifier: item.id) {
+        if let ev = ekEvent(matching: item) {
             let canModify = (ev.value(forKey: "allowsParticipationStatusModifications") as? Bool) ?? true
             if canModify, ev.responds(to: NSSelectorFromString("setParticipationStatus:")) {
                 ev.setValue(NSNumber(value: ekStatus.rawValue), forKey: "participationStatus")
@@ -918,6 +926,21 @@ final class EventKitManager {
     }
 
     // MARK: - EventKit Helpers
+
+    private func ekEvent(matching item: CalendarItem) -> EKEvent? {
+        ekEvent(id: item.id, near: item.startDate) ?? store.event(withIdentifier: item.id)
+    }
+
+    private func ekEvent(id: String, near startDate: Date) -> EKEvent? {
+        let pred = store.predicateForEvents(
+            withStart: startDate.addingTimeInterval(-90),
+            end: startDate.addingTimeInterval(90),
+            calendars: nil
+        )
+        return store.events(matching: pred).first { ev in
+            ev.eventIdentifier == id && abs((ev.startDate?.timeIntervalSince(startDate) ?? .greatestFiniteMagnitude)) < 2.0
+        }
+    }
 
     private func fetchReminders(in calendars: [EKCalendar], from start: Date, to end: Date) async -> [EKReminder] {
         // Fetch only incomplete reminders + reminders completed within the visible window (never entire history)

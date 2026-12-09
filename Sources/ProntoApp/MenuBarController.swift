@@ -242,6 +242,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         removeLocalKeyMonitor()
+        viewModel.highlightedAgendaIndex = nil
         // Tear down view hierarchy & backing stores when idle so memory drops while closed
         popover?.contentViewController = nil
         popoverVC = nil
@@ -422,6 +423,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 case "j":
                     self.viewModel.joinMeeting()
                     return nil
+                case "d":
+                    self.viewModel.duplicateActiveItem()
+                    return nil
                 case "i":
                     self.viewModel.toggleAllInvitesShortcut()
                     self.popoverVC?.refreshAll()
@@ -459,21 +463,56 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 }
             }
 
+            if mods == .command && event.keyCode == 51 {
+                self.viewModel.deleteActiveItem()
+                return nil
+            }
+
+            if mods == .option && self.viewModel.selectedItem == nil && !self.viewModel.isSearchMode {
+                if event.keyCode == 126 {
+                    self.viewModel.moveHighlightedAgenda(by: -1)
+                    return nil
+                }
+                if event.keyCode == 125 {
+                    self.viewModel.moveHighlightedAgenda(by: 1)
+                    return nil
+                }
+            }
+
+            if mods.isEmpty && !(self.popoverVC?.isEditingText ?? false) {
+                if event.keyCode == 36 && self.viewModel.highlightedAgendaIndex != nil {
+                    self.viewModel.openHighlightedAgendaItem()
+                    return nil
+                }
+                if event.keyCode == 49 && self.viewModel.highlightedAgendaIndex != nil {
+                    self.viewModel.toggleHighlightedReminder()
+                    return nil
+                }
+                if event.keyCode == 51 && self.viewModel.activeAgendaItem != nil {
+                    self.viewModel.deleteActiveItem()
+                    return nil
+                }
+            }
+
             if mods.isEmpty && self.viewModel.quickAddText.isEmpty && self.viewModel.selectedItem == nil && !self.viewModel.isSearchMode {
                 switch event.keyCode {
                 case 123:
+                    self.viewModel.highlightedAgendaIndex = nil
                     self.viewModel.navigateDay(by: -1)
                     self.popoverVC?.refreshAll()
                     return nil
                 case 124:
+                    self.viewModel.highlightedAgendaIndex = nil
                     self.viewModel.navigateDay(by: 1)
                     self.popoverVC?.refreshAll()
                     return nil
                 case 126:
+                    self.viewModel.highlightedAgendaIndex = nil
                     self.viewModel.navigateDay(by: -7)
                     self.popoverVC?.refreshAll()
                     return nil
                 case 125:
+                    self.viewModel.highlightedAgendaIndex = nil
                     self.viewModel.navigateDay(by: 7)
                     self.popoverVC?.refreshAll()
                     return nil

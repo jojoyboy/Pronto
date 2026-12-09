@@ -963,7 +963,7 @@ private final class CheatSheetViewController: NSViewController {
         stack.addArrangedSubview(sep)
         sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let keys = NSTextField(wrappingLabelWithString: "Shortcuts: ⌥⌘N Open · ⌘J Join · ⌘F Search · ⌘Z Undo · ⌘T Today · ⌘1–⌘9 Groups · ⌘+/⌘− Text Size · ⌘V Paste screenshot")
+        let keys = NSTextField(wrappingLabelWithString: "Shortcuts: ⌥⌘N Open · ⌘J Join · ⌘F Search · ⌘Z Undo · ⌘T Today · ⌥↑↓ Agenda · ⌘D Duplicate · ⌘⌫ Delete · ⌘1–⌘9 Groups · ⌘+/⌘− Text Size · ⌘V Paste screenshot")
         keys.font = .systemFont(ofSize: 11)
         keys.textColor = .secondaryLabelColor
         stack.addArrangedSubview(keys)

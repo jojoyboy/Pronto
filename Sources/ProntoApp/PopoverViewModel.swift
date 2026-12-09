@@ -1,6 +1,14 @@
 import AppKit
+import EventKit
 import Foundation
 import ProntoCore
+
+struct RecurrencePromptRequest {
+    let itemTitle: String
+    let isDelete: Bool
+    let hasAttendees: Bool
+    let onChoose: (EKSpan) -> Void
+}
 
 struct DraftPersonEdit: Equatable {
     var displayName: String
@@ -82,10 +90,13 @@ final class PopoverViewModel {
         didSet { NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil) }
     }
     var confirmDeleteItem: CalendarItem?
+    var pendingRecurrencePrompt: RecurrencePromptRequest?
     var focusQuickAddTick: Int = 0
     var focusNotesTick: Int = 0
     var focusSearchTick: Int = 0
-    var highlightedAgendaIndex: Int?
+    var highlightedAgendaIndex: Int? {
+        didSet { NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil) }
+    }
 
     private let parser = NaturalLanguageParser()
     private var noticeTask: Task<Void, Never>?
@@ -445,17 +456,74 @@ final class PopoverViewModel {
 
     func submitPatch() async {
         guard let item = selectedItem, let patch = patchPreview, patch.hasChanges else { return }
-        if let updated = await eventKit.applyPatch(patch, to: item) {
-            let changedMonth = !activeCalendar.isDate(displayedMonth, equalTo: updated.startDate, toGranularity: .month)
-            selectedItem = updated
-            selectedDate = updated.startDate
-            displayedMonth = updated.startDate
-            changeText = ""
-            patchPreview = nil
-            if changedMonth {
-                await eventKit.refresh(anchorMonth: updated.startDate)
+        performOrPromptRecurrenceScope(for: item) { [weak self] span in
+            guard let self else { return }
+            Task {
+                if let updated = await self.eventKit.applyPatch(patch, to: item, span: span) {
+                    let changedMonth = !self.activeCalendar.isDate(self.displayedMonth, equalTo: updated.startDate, toGranularity: .month)
+                    self.selectedItem = updated
+                    self.selectedDate = updated.startDate
+                    self.displayedMonth = updated.startDate
+                    self.changeText = ""
+                    self.patchPreview = nil
+                    if changedMonth {
+                        await self.eventKit.refresh(anchorMonth: updated.startDate)
+                    }
+                    self.showNotice("Updated “\(updated.title)”")
+                }
             }
-            showNotice("Updated “\(updated.title)”")
+        }
+    }
+
+    func requestSaveFields(_ item: CalendarItem, title: String, location: String?, notes: String?) {
+        let finalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = finalTitle.isEmpty ? item.title : finalTitle
+        performOrPromptRecurrenceScope(for: item) { [weak self] span in
+            guard let self else { return }
+            Task {
+                await self.eventKit.updateItemFields(
+                    item,
+                    title: resolvedTitle,
+                    location: location,
+                    notes: notes,
+                    span: span
+                )
+                if let refreshed = self.eventKit.allItems.first(where: { $0.id == item.id && abs($0.startDate.timeIntervalSince(item.startDate)) < 2 })
+                    ?? self.eventKit.allItems.first(where: { $0.id == item.id }) {
+                    self.selectedItem = refreshed
+                }
+                self.showNotice("Saved “\(resolvedTitle)”")
+                NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+            }
+        }
+    }
+
+    func requestMove(_ item: CalendarItem, toDay day: Date) {
+        performOrPromptRecurrenceScope(for: item) { [weak self] span in
+            guard let self else { return }
+            Task {
+                await self.eventKit.moveItem(item, toDay: day, span: span)
+                self.selectedDate = day
+                NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+            }
+        }
+    }
+
+    private func performOrPromptRecurrenceScope(
+        for item: CalendarItem,
+        isDelete: Bool = false,
+        action: @escaping (EKSpan) -> Void
+    ) {
+        if item.kind == .event && item.isRecurring {
+            pendingRecurrencePrompt = RecurrencePromptRequest(
+                itemTitle: item.title,
+                isDelete: isDelete,
+                hasAttendees: !item.attendees.isEmpty,
+                onChoose: action
+            )
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+        } else {
+            action(.thisEvent)
         }
     }
 
@@ -473,16 +541,80 @@ final class PopoverViewModel {
     }
 
     func requestDelete(_ item: CalendarItem) {
+        if item.kind == .event && item.isRecurring {
+            performOrPromptRecurrenceScope(for: item, isDelete: true) { [weak self] span in
+                guard let self else { return }
+                Task {
+                    await self.eventKit.deleteItem(item, span: span)
+                    if self.selectedItem?.id == item.id {
+                        self.closeItemDetail()
+                    }
+                    NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+                }
+            }
+            return
+        }
         if !item.attendees.isEmpty {
             confirmDeleteItem = item
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
         } else {
             Task {
                 await eventKit.deleteItem(item)
                 if selectedItem?.id == item.id {
                     closeItemDetail()
                 }
+                NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
             }
         }
+    }
+
+    // MARK: - Keyboard Agenda & Accessibility Navigation
+
+    func moveHighlightedAgenda(by delta: Int) {
+        let items = dayItems
+        guard !items.isEmpty else {
+            highlightedAgendaIndex = nil
+            return
+        }
+        if let cur = highlightedAgendaIndex {
+            highlightedAgendaIndex = min(items.count - 1, max(0, cur + delta))
+        } else {
+            highlightedAgendaIndex = delta >= 0 ? 0 : items.count - 1
+        }
+    }
+
+    var activeAgendaItem: CalendarItem? {
+        if let selectedItem { return selectedItem }
+        let items = dayItems
+        guard let idx = highlightedAgendaIndex, idx >= 0 && idx < items.count else { return nil }
+        return items[idx]
+    }
+
+    func openHighlightedAgendaItem() {
+        guard let item = activeAgendaItem else { return }
+        openItem(item)
+        NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+    }
+
+    func toggleHighlightedReminder() {
+        guard let item = activeAgendaItem, item.kind == .reminder else { return }
+        Task {
+            await eventKit.toggleReminderCompleted(item)
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+        }
+    }
+
+    func duplicateActiveItem() {
+        guard let item = activeAgendaItem, !item.isSpecialDay && !item.isBirthday else { return }
+        Task {
+            await eventKit.duplicateAsOppositeKind(item)
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+        }
+    }
+
+    func deleteActiveItem() {
+        guard let item = activeAgendaItem, !item.isSpecialDay && !item.isBirthday else { return }
+        requestDelete(item)
     }
 
     func confirmDelete() {

@@ -119,14 +119,21 @@ final class MonthCalendarGridView: NSView {
                     }
                     NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
                 }
-                cell.onDropItemId = { [weak self] itemId, day in
+                cell.onDropItemId = { [weak self] payload, day in
                     guard let self else { return }
-                    Task {
-                        if let item = self.vm.eventKit.allItems.first(where: { $0.id == itemId }) {
-                            await self.vm.eventKit.moveItem(item, toDay: day)
-                            self.vm.selectedDate = day
-                            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
-                        }
+                    let parts = payload.split(separator: "|", maxSplits: 1).map(String.init)
+                    let itemId = parts[0]
+                    let targetTs = parts.count > 1 ? TimeInterval(parts[1]) : nil
+                    let match: CalendarItem?
+                    if let targetTs {
+                        match = self.vm.eventKit.allItems.first(where: {
+                            $0.id == itemId && abs($0.startDate.timeIntervalSince1970 - targetTs) < 2.0
+                        }) ?? self.vm.eventKit.allItems.first(where: { $0.id == itemId })
+                    } else {
+                        match = self.vm.eventKit.allItems.first(where: { $0.id == itemId })
+                    }
+                    if let item = match {
+                        self.vm.requestMove(item, toDay: day)
                     }
                 }
                 dayCells.append(cell)
@@ -409,6 +416,23 @@ private final class MonthDayCellView: NSView {
                 x += dotSize + spacing
             }
         }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        let df = DateFormatter()
+        df.dateStyle = .full
+        df.timeStyle = .none
+        var parts = [df.string(from: date)]
+        if isToday { parts.append("Today") }
+        if isSelected { parts.append("Selected") }
+        if !dots.isEmpty { parts.append("\(dots.count) calendar source\(dots.count == 1 ? "" : "s")") }
+        return parts.joined(separator: ", ")
+    }
+    override func accessibilityPerformPress() -> Bool {
+        onSelectDay?(date)
+        return true
     }
 }
 

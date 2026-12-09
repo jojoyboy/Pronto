@@ -187,8 +187,8 @@ final class AgendaListView: NSView {
                 ? EmptyDayQuotes.quote(for: vm.selectedDate, calendar: cal)
                 : "Nothing scheduled"
         } else {
-            for item in items {
-                let row = AgendaRowView(item: item, vm: vm)
+            for (idx, item) in items.enumerated() {
+                let row = AgendaRowView(item: item, vm: vm, isHighlighted: vm.highlightedAgendaIndex == idx)
                 listStack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
             }
@@ -226,15 +226,17 @@ final class AgendaListView: NSView {
 private final class AgendaRowView: NSView, NSDraggingSource {
     private let item: CalendarItem
     private let vm: PopoverViewModel
+    private let isHighlighted: Bool
     private let box = StyledBoxView()
     private var dragStartPoint: NSPoint?
     private var tracking: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
-    init(item: CalendarItem, vm: PopoverViewModel) {
+    init(item: CalendarItem, vm: PopoverViewModel, isHighlighted: Bool = false) {
         self.item = item
         self.vm = vm
+        self.isHighlighted = isHighlighted
         super.init(frame: .zero)
         setupUI()
     }
@@ -298,12 +300,14 @@ private final class AgendaRowView: NSView, NSDraggingSource {
         translatesAutoresizingMaskIntoConstraints = false
 
         box.cornerRadius = 10
-        box.borderWidth = item.isInvitation ? 1.2 : 1
-        box.dashedBorder = item.isInvitation
-        box.fillColor = ProntoTheme.cardBackground(self)
-        box.borderColor = item.isInvitation
-            ? NSColor(hex: item.calendarColorHex).withAlphaComponent(0.55)
-            : ProntoTheme.subtleBorder(self)
+        box.borderWidth = isHighlighted ? 1.8 : (item.isInvitation ? 1.2 : 1)
+        box.dashedBorder = item.isInvitation && !isHighlighted
+        box.fillColor = isHighlighted ? ProntoTheme.cardHover(self) : ProntoTheme.cardBackground(self)
+        box.borderColor = isHighlighted
+            ? ProntoTheme.accent
+            : (item.isInvitation
+                ? NSColor(hex: item.calendarColorHex).withAlphaComponent(0.55)
+                : ProntoTheme.subtleBorder(self))
         box.translatesAutoresizingMaskIntoConstraints = false
         addSubview(box)
         NSLayoutConstraint.activate([
@@ -500,7 +504,7 @@ private final class AgendaRowView: NSView, NSDraggingSource {
         if hypot(cur.x - start.x, cur.y - start.y) > 8 {
             dragStartPoint = nil
             let pbItem = NSPasteboardItem()
-            pbItem.setString(item.id, forType: .string)
+            pbItem.setString("\(item.id)|\(item.startDate.timeIntervalSince1970)", forType: .string)
             let session = beginDraggingSession(with: [NSDraggingItem(pasteboardWriter: pbItem)], event: event, source: self)
             session.animatesToStartingPositionsOnCancelOrFail = true
         }
@@ -614,6 +618,24 @@ private final class AgendaRowView: NSView, NSDraggingSource {
             menu.addItem(del)
         }
         return menu
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        var parts = [item.title, timeLine, item.calendarTitle]
+        if item.isRecurring { parts.append("Repeating") }
+        if item.kind == .reminder { parts.append(item.isCompleted ? "Completed" : "Incomplete reminder") }
+        return parts.joined(separator: ", ")
+    }
+    override func accessibilityPerformPress() -> Bool {
+        if item.isBirthday {
+            showBirthdayMenu()
+        } else {
+            vm.openItem(item)
+            NotificationCenter.default.post(name: .prontoNeedsRefresh, object: nil)
+        }
+        return true
     }
 
     @objc private func snoozePicked(_ sender: NSMenuItem) {
@@ -730,5 +752,14 @@ private final class ReminderCheckboxView: NSView {
             ring.lineWidth = 1.6 * scale
             ring.stroke()
         }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityLabel() -> String? { isCompleted ? "Completed reminder" : "Incomplete reminder" }
+    override func accessibilityValue() -> Any? { NSNumber(value: isCompleted) }
+    override func accessibilityPerformPress() -> Bool {
+        onToggle()
+        return true
     }
 }
