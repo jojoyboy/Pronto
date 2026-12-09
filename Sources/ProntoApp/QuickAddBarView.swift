@@ -465,7 +465,18 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             metaRow.alignment = .centerY
             metaRow.spacing = 10
 
-            let timeText = draft.isAllDay ? "\(df.string(from: draft.startDate)) · All day" : df.string(from: draft.startDate)
+            let timeText: String
+            if draft.isAllDay {
+                timeText = "\(df.string(from: draft.startDate)) · All day"
+            } else if draft.kind == .event && draft.endDate > draft.startDate {
+                let endDF = DateFormatter()
+                endDF.calendar = vm.activeCalendar
+                endDF.timeZone = vm.activeCalendar.timeZone
+                endDF.dateFormat = "h:mm a"
+                timeText = "\(df.string(from: draft.startDate)) – \(endDF.string(from: draft.endDate))"
+            } else {
+                timeText = df.string(from: draft.startDate)
+            }
             metaRow.addArrangedSubview(makeMetaChip(icon: "clock", text: timeText, scale: scale))
             if let loc = draft.locationQuery {
                 metaRow.addArrangedSubview(makeMetaChip(icon: "mappin.and.ellipse", text: loc, scale: scale))

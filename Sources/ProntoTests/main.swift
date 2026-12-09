@@ -176,8 +176,30 @@ do {
     }
 }
 
+// 12. Everyday + "between 5 to 7.30" / dot-separated time ranges
+do {
+    let ref = makeRef(2026, 12, 9, 4, 30)
+    if let p1 = require(parser.parseQuickAdd("Wake up Abha everyday between 5 to 7.30 /Calendar", referenceDate: ref, calendar: cal), "everyday range") {
+        expect(p1.kind == .event, "expected event")
+        expect(p1.title == "Wake up Abha", "title was \(p1.title)")
+        expect(p1.calendarQuery == "Calendar", "calendar was \(p1.calendarQuery ?? "nil")")
+        expect(p1.recurrence?.frequency == .daily, "expected daily recurrence")
+        expect(cal.component(.hour, from: p1.startDate) == 5, "expected 05h, got \(cal.component(.hour, from: p1.startDate))")
+        expect(cal.component(.minute, from: p1.startDate) == 0, "expected 00m")
+        expect(cal.component(.hour, from: p1.endDate) == 7, "expected 07h, got \(cal.component(.hour, from: p1.endDate))")
+        expect(cal.component(.minute, from: p1.endDate) == 30, "expected 30m")
+    }
+    if let p2 = require(parser.parseQuickAdd("Team sync from 9:30 to 10:30", referenceDate: ref, calendar: cal), "from 9:30 to 10:30") {
+        expect(p2.title == "Team sync", "title was \(p2.title)")
+        expect(cal.component(.hour, from: p2.startDate) == 9, "expected 09h")
+        expect(cal.component(.minute, from: p2.startDate) == 30, "expected 30m")
+        expect(cal.component(.hour, from: p2.endDate) == 10, "expected 10h")
+        expect(cal.component(.minute, from: p2.endDate) == 30, "expected 30m")
+    }
+}
+
 if failures > 0 {
     fputs("❌ \(failures) test assertion(s) failed.\n", stderr)
     exit(1)
 }
-print("✅ All ProntoCore tests passed (11 test suites).")
+print("✅ All ProntoCore tests passed (12 test suites).")

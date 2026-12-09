@@ -651,7 +651,7 @@ public struct NaturalLanguageParser {
             (#"\b(?:every\s+other\s+week|biweekly|every\s+2\s+weeks)\b"#, {
                 RecurrenceSpec(frequency: .weekly, interval: 2, description: "Every 2 weeks")
             }),
-            (#"\b(?:every\s+day|daily)\b"#, {
+            (#"\b(?:every\s*day|daily|each\s+day)\b"#, {
                 RecurrenceSpec(frequency: .daily, interval: 1, description: "Every day")
             }),
             (#"\b(?:every\s+week|weekly)\b"#, {
@@ -756,7 +756,7 @@ public struct NaturalLanguageParser {
     }
 
     private func extractUntilTime(from text: String) -> (time: (hour: Int, minute: Int)?, remaining: String) {
-        let pat = #"\b(?:until|till)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b"#
+        let pat = #"\b(?:until|till)\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#
         guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else {
             return (nil, text)
         }
@@ -773,42 +773,62 @@ public struct NaturalLanguageParser {
     }
 
     private func extractTimeRange(from text: String) -> (range: (start: (Int, Int), end: (Int, Int))?, remaining: String) {
-        let pat = #"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b"#
-        guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else {
-            return (nil, text)
+        let patterns = [
+            #"\bbetween\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to|and)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#,
+            #"\b(?:from\s+)?(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#
+        ]
+        for (idx, pat) in patterns.enumerated() {
+            guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
+            let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            let matches = regex.matches(in: text, options: [], range: nsRange)
+            for match in matches {
+                guard let fullRange = Range(match.range, in: text),
+                      let r1 = Range(match.range(at: 1), in: text),
+                      let r2 = Range(match.range(at: 2), in: text) else { continue }
+
+                // Skip slices immediately preceded by '-' or '.' or '/' (e.g., 2026-12-10)
+                if fullRange.lowerBound > text.startIndex {
+                    let prev = text[text.index(before: fullRange.lowerBound)]
+                    if prev == "-" || prev == "." || prev == "/" { continue }
+                }
+
+                let full = String(text[fullRange]).lowercased()
+                let s1 = String(text[r1])
+                let s2 = String(text[r2])
+                let s1L = s1.lowercased()
+                let s2L = s2.lowercased()
+
+                // Without `between`/`from`, require at least one explicit time marker (`:`, `.`, `am`, `pm`)
+                if idx == 1 && !full.hasPrefix("from ") {
+                    let hasMarker = s1L.contains(":") || s1L.contains(".") || s1L.contains("am") || s1L.contains("pm")
+                        || s2L.contains(":") || s2L.contains(".") || s2L.contains("am") || s2L.contains("pm")
+                    if !hasMarker { continue }
+                }
+
+                guard var t1 = parseTimeString(s1, applyWorkdayHeuristic: false),
+                      var t2 = parseTimeString(s2, applyWorkdayHeuristic: false) else { continue }
+
+                if s2L.contains("pm") && !s1L.contains("am") && !s1L.contains("pm") {
+                    if t1.hour < 12 && t1.hour <= (t2.hour - 12) {
+                        t1.hour += 12
+                    }
+                }
+                if t2.hour < t1.hour && !s2L.contains("am") && t2.hour < 12 {
+                    t2.hour += 12
+                }
+
+                var remaining = text
+                remaining.replaceSubrange(fullRange, with: " ")
+                return ((t1, t2), remaining)
+            }
         }
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
-              let fullRange = Range(match.range, in: text),
-              let r1 = Range(match.range(at: 1), in: text),
-              let r2 = Range(match.range(at: 2), in: text) else {
-            return (nil, text)
-        }
-        let s1 = String(text[r1])
-        let s2 = String(text[r2])
-        guard var t2 = parseTimeString(s2) else { return (nil, text) }
-        var t1: (Int, Int)?
-        if s1.lowercased().contains("am") || s1.lowercased().contains("pm") || s1.contains(":") {
-            t1 = parseTimeString(s1)
-        } else if let h1 = Int(s1.trimmingCharacters(in: .whitespaces)) {
-            // Inherit am/pm from end time if reasonable
-            let pm = t2.hour >= 12
-            let h = (pm && h1 < 12 && h1 <= (t2.hour - 12)) ? h1 + 12 : h1
-            t1 = (h, 0)
-        }
-        guard let startT = t1 else { return (nil, text) }
-        if t2.hour < startT.0 && !s2.lowercased().contains("am") {
-            t2.hour += 12
-        }
-        var remaining = text
-        remaining.replaceSubrange(fullRange, with: " ")
-        return ((startT, t2), remaining)
+        return (nil, text)
     }
 
     private func extractSingleTime(from text: String) -> (time: (hour: Int, minute: Int)?, remaining: String) {
-        // Explicit "at 4", "at 9:30", "1pm", "7:40am", "14:30"
+        // Explicit "at 4", "at 9:30", "at 7.30", "1pm", "7:40am", "14:30"
         let patterns = [
-            #"\b(?:at\s+)?(\d{1,2}:\d{2}\s*(?:am|pm)?)\b"#,
+            #"\b(?:at\s+)?(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\b"#,
             #"\b(?:at\s+)?(\d{1,2}\s*(?:am|pm))\b"#,
             #"\bat\s+(\d{1,2})\b"#,
             #"\b(noon|midnight)\b"#
@@ -819,6 +839,10 @@ public struct NaturalLanguageParser {
             if let match = regex.firstMatch(in: text, options: [], range: nsRange),
                let fullRange = Range(match.range, in: text),
                let capRange = Range(match.range(at: 1), in: text) {
+                if fullRange.lowerBound > text.startIndex {
+                    let prev = text[text.index(before: fullRange.lowerBound)]
+                    if prev == "-" || prev == "." || prev == "/" { continue }
+                }
                 let raw = String(text[capRange])
                 if let parsed = parseTimeString(raw) {
                     var remaining = text
@@ -830,7 +854,7 @@ public struct NaturalLanguageParser {
         return (nil, text)
     }
 
-    private func parseTimeString(_ raw: String) -> (hour: Int, minute: Int)? {
+    private func parseTimeString(_ raw: String, applyWorkdayHeuristic: Bool = true) -> (hour: Int, minute: Int)? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if s == "noon" { return (12, 0) }
         if s == "midnight" { return (0, 0) }
@@ -841,9 +865,16 @@ public struct NaturalLanguageParser {
             .replacingOccurrences(of: "pm", with: "")
             .trimmingCharacters(in: .whitespaces)
 
-        let parts = core.split(separator: ":")
+        let parts = core.split { $0 == ":" || $0 == "." }
+        guard !parts.isEmpty && parts.count <= 2 else { return nil }
         guard let hourRaw = Int(parts[0]) else { return nil }
-        let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+        let minute: Int
+        if parts.count == 2 {
+            guard parts[1].count == 2, let m = Int(parts[1]) else { return nil }
+            minute = m
+        } else {
+            minute = 0
+        }
         guard hourRaw >= 0 && hourRaw <= 23 && minute >= 0 && minute <= 59 else { return nil }
 
         var hour = hourRaw
@@ -851,7 +882,7 @@ public struct NaturalLanguageParser {
             if hour < 12 { hour += 12 }
         } else if isAM {
             if hour == 12 { hour = 0 }
-        } else if hour >= 1 && hour <= 7 && !core.contains(":") {
+        } else if applyWorkdayHeuristic && hour >= 1 && hour <= 7 && parts.count == 1 {
             // Heuristic: "at 4" -> 4:00 PM during workday unless specified
             hour += 12
         }
