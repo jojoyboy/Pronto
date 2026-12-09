@@ -2,7 +2,7 @@ import AppKit
 import ProntoCore
 
 @MainActor
-final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
+final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate {
     private let vm: PopoverViewModel
 
     private let card = StyledBoxView()
@@ -20,9 +20,11 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     private let autocompleteStack = NSStackView()
     private let previewBox = StyledBoxView()
     private let previewStack = NSStackView()
+    private let previewTitleField = NSTextField()
     private let rootStack = NSStackView()
 
     private var helpPopover: NSPopover?
+    private var timeEditorPopover: NSPopover?
     private var notesHeightConstraint: NSLayoutConstraint!
 
     override var isFlipped: Bool { true }
@@ -197,6 +199,15 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         previewStack.alignment = .leading
         previewStack.spacing = 6
         previewStack.translatesAutoresizingMaskIntoConstraints = false
+        previewTitleField.isBordered = false
+        previewTitleField.drawsBackground = false
+        previewTitleField.focusRingType = .none
+        previewTitleField.lineBreakMode = .byTruncatingTail
+        previewTitleField.placeholderString = "Title"
+        previewTitleField.toolTip = "Click to edit title"
+        previewTitleField.delegate = self
+        previewTitleField.setContentHuggingPriority(.init(1), for: .horizontal)
+        previewTitleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewBox.addSubview(previewStack)
         NSLayoutConstraint.activate([
             previewStack.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 9),
@@ -251,7 +262,9 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
 
     var isEditingText: Bool {
         guard let responder = window?.firstResponder else { return false }
-        return responder === mainField.currentEditor() || responder === notesTextView
+        return responder === mainField.currentEditor()
+            || responder === notesTextView
+            || responder === previewTitleField.currentEditor()
     }
 
     func refresh() {
@@ -415,27 +428,48 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
                 self?.refresh()
             }
 
-            let previewTitle = EventKitManager.enrichedTitle(from: draft)
-            let titleLbl = NSTextField(labelWithString: previewTitle)
-            titleLbl.font = .systemFont(ofSize: 13 * scale, weight: .semibold)
-            titleLbl.textColor = ProntoTheme.primaryText(self)
-            titleLbl.lineBreakMode = .byTruncatingTail
+            let previewTitle = (vm.customDraftTitle != nil)
+                ? draft.title
+                : EventKitManager.enrichedTitle(from: draft)
+            previewTitleField.font = .systemFont(ofSize: 13 * scale, weight: .semibold)
+            previewTitleField.textColor = ProntoTheme.primaryText(self)
+            if window?.firstResponder !== previewTitleField.currentEditor(),
+               previewTitleField.stringValue != previewTitle {
+                previewTitleField.stringValue = previewTitle
+            }
 
             row1.addArrangedSubview(kindPill)
-            row1.addArrangedSubview(titleLbl)
+            row1.addArrangedSubview(previewTitleField)
             if let targetInfo = vm.eventKit.resolvedTargetCalendarInfo(query: draft.calendarQuery, kind: draft.kind) {
-                let calBadge = NSTextField(labelWithString: "/\(targetInfo.title)")
-                calBadge.font = .systemFont(ofSize: 10.5 * scale, weight: .semibold)
-                calBadge.textColor = draft.calendarQuery != nil ? ProntoTheme.lilac : NSColor(hex: targetInfo.colorHex)
-                calBadge.lineBreakMode = .byTruncatingTail
-                row1.addArrangedSubview(calBadge)
+                let calBtn = PillButton(
+                    title: "/\(targetInfo.title)",
+                    font: .systemFont(ofSize: 10.5 * scale, weight: .semibold),
+                    horizontalPadding: 6,
+                    verticalPadding: 2
+                )
+                calBtn.fillColor = NSColor(hex: targetInfo.colorHex).withAlphaComponent(0.14)
+                calBtn.hoverColor = NSColor(hex: targetInfo.colorHex).withAlphaComponent(0.24)
+                calBtn.textColor = draft.calendarQuery != nil ? ProntoTheme.lilac : NSColor(hex: targetInfo.colorHex)
+                calBtn.toolTip = "Click to change destination calendar"
+                calBtn.onClick = { [weak self] in
+                    self?.showDraftCalendarMenu(anchor: calBtn, kind: draft.kind, selectedId: targetInfo.id)
+                }
+                row1.addArrangedSubview(calBtn)
             } else if let calQ = draft.calendarQuery {
-                let calLbl = NSTextField(labelWithString: "/\(calQ)")
-                calLbl.font = .systemFont(ofSize: 11 * scale, weight: .semibold)
-                calLbl.textColor = ProntoTheme.lilac
-                row1.addArrangedSubview(calLbl)
+                let calBtn = PillButton(
+                    title: "/\(calQ)",
+                    font: .systemFont(ofSize: 10.5 * scale, weight: .semibold),
+                    horizontalPadding: 6,
+                    verticalPadding: 2
+                )
+                calBtn.fillColor = ProntoTheme.lilac.withAlphaComponent(0.14)
+                calBtn.textColor = ProntoTheme.lilac
+                calBtn.toolTip = "Click to change destination calendar"
+                calBtn.onClick = { [weak self] in
+                    self?.showDraftCalendarMenu(anchor: calBtn, kind: draft.kind, selectedId: nil)
+                }
+                row1.addArrangedSubview(calBtn)
             }
-            row1.addArrangedSubview(NSView())
 
             let addPill = PillButton(
                 title: "Add ↩",
@@ -454,7 +488,7 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             previewStack.addArrangedSubview(row1)
             row1.widthAnchor.constraint(equalTo: previewStack.widthAnchor).isActive = true
 
-            // Row 2: time + place + repeat using clean SF symbols
+            // Row 2: interactive date/time, place & repeat chips
             let df = DateFormatter()
             df.calendar = vm.activeCalendar
             df.timeZone = vm.activeCalendar.timeZone
@@ -463,7 +497,7 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             let metaRow = NSStackView()
             metaRow.orientation = .horizontal
             metaRow.alignment = .centerY
-            metaRow.spacing = 10
+            metaRow.spacing = 6
 
             let timeText: String
             if draft.isAllDay {
@@ -477,13 +511,46 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             } else {
                 timeText = df.string(from: draft.startDate)
             }
-            metaRow.addArrangedSubview(makeMetaChip(icon: "clock", text: timeText, scale: scale))
+            let timeChip = PillButton(
+                title: timeText,
+                symbolName: "clock",
+                symbolSize: 10 * scale,
+                font: .systemFont(ofSize: 11 * scale, weight: .medium),
+                horizontalPadding: 7,
+                verticalPadding: 2.5
+            )
+            timeChip.fillColor = ProntoTheme.primaryText(self).withAlphaComponent(0.06)
+            timeChip.hoverColor = ProntoTheme.primaryText(self).withAlphaComponent(0.12)
+            timeChip.textColor = ProntoTheme.secondaryText(self)
+            timeChip.toolTip = "Click to edit date & time"
+            timeChip.onClick = { [weak self] in
+                self?.toggleDraftTimePopover(anchor: timeChip, draft: draft)
+            }
+            metaRow.addArrangedSubview(timeChip)
+
             if let loc = draft.locationQuery {
                 metaRow.addArrangedSubview(makeMetaChip(icon: "mappin.and.ellipse", text: loc, scale: scale))
             }
-            if let rec = draft.recurrence {
-                metaRow.addArrangedSubview(makeMetaChip(icon: "repeat", text: rec.description, scale: scale))
+
+            let recLabel = draft.recurrence?.description ?? "Repeat"
+            let recChip = PillButton(
+                title: recLabel,
+                symbolName: "repeat",
+                symbolSize: 9.5 * scale,
+                font: .systemFont(ofSize: 10.5 * scale, weight: draft.recurrence != nil ? .semibold : .medium),
+                horizontalPadding: 7,
+                verticalPadding: 2.5
+            )
+            recChip.fillColor = draft.recurrence != nil
+                ? ProntoTheme.lilac.withAlphaComponent(0.16)
+                : ProntoTheme.primaryText(self).withAlphaComponent(0.05)
+            recChip.hoverColor = ProntoTheme.primaryText(self).withAlphaComponent(0.12)
+            recChip.textColor = draft.recurrence != nil ? ProntoTheme.lilac : ProntoTheme.secondaryText(self)
+            recChip.toolTip = "Click to change repeat"
+            recChip.onClick = { [weak self] in
+                self?.showDraftRecurrenceMenu(anchor: recChip)
             }
+            metaRow.addArrangedSubview(recChip)
             previewStack.addArrangedSubview(metaRow)
 
             // Row 3: people & Invite pills
@@ -539,6 +606,83 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         return row
     }
 
+    private func showDraftCalendarMenu(anchor: NSView, kind: ItemKind, selectedId: String?) {
+        let pool = (kind == .event ? vm.eventKit.calendars : vm.eventKit.reminderLists)
+            .filter(\.allowsContentModifications)
+        let menu = NSMenu()
+        for cal in pool {
+            let mi = NSMenuItem(title: "\(cal.title) (\(cal.accountTitle))", action: #selector(draftCalendarPicked(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = cal.title
+            mi.state = (cal.id == selectedId) ? .on : .off
+            menu.addItem(mi)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc private func draftCalendarPicked(_ sender: NSMenuItem) {
+        guard let title = sender.representedObject as? String else { return }
+        vm.setDraftCalendar(title)
+        refresh()
+    }
+
+    private func showDraftRecurrenceMenu(anchor: NSView) {
+        let menu = NSMenu()
+        let options: [(title: String, spec: RecurrenceSpec?)] = [
+            ("Does not repeat", nil),
+            ("Every day", RecurrenceSpec(frequency: .daily, interval: 1, description: "Every day")),
+            ("Every weekday", RecurrenceSpec(frequency: .weekly, interval: 1, daysOfWeek: [2, 3, 4, 5, 6], description: "Every weekday")),
+            ("Every week", RecurrenceSpec(frequency: .weekly, interval: 1, description: "Every week")),
+            ("Every 2 weeks", RecurrenceSpec(frequency: .weekly, interval: 2, description: "Every 2 weeks")),
+            ("Every month", RecurrenceSpec(frequency: .monthly, interval: 1, description: "Every month")),
+            ("Every year", RecurrenceSpec(frequency: .yearly, interval: 1, description: "Every year"))
+        ]
+        for opt in options {
+            let mi = NSMenuItem(title: opt.title, action: #selector(draftRecurrencePicked(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = opt.spec
+            mi.state = (vm.draftPreview?.recurrence?.description == opt.spec?.description) ? .on : .off
+            menu.addItem(mi)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc private func draftRecurrencePicked(_ sender: NSMenuItem) {
+        vm.setDraftRecurrence(sender.representedObject as? RecurrenceSpec)
+        refresh()
+    }
+
+    private func toggleDraftTimePopover(anchor: NSView, draft: ParsedQuickAdd) {
+        if let pop = timeEditorPopover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.delegate = self
+        let vc = DraftTimeEditorViewController(
+            kind: draft.kind,
+            startDate: draft.startDate,
+            endDate: draft.endDate,
+            isAllDay: draft.isAllDay,
+            timeZone: vm.activeCalendar.timeZone,
+            onApply: { [weak self] newStart, newEnd, newAllDay in
+                pop.performClose(nil)
+                self?.vm.setDraftSchedule(start: newStart, end: newEnd, isAllDay: newAllDay)
+                self?.refresh()
+            }
+        )
+        pop.contentViewController = vc
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        timeEditorPopover = pop
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === timeEditorPopover {
+            timeEditorPopover = nil
+        }
+    }
+
     @objc private func toggleHelpPopover() {
         if let pop = helpPopover, pop.isShown {
             pop.performClose(nil)
@@ -561,6 +705,10 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     // MARK: - NSTextFieldDelegate & NSTextViewDelegate
 
     func controlTextDidChange(_ obj: Notification) {
+        if let tf = obj.object as? NSTextField, tf === previewTitleField {
+            vm.setDraftTitle(previewTitleField.stringValue)
+            return
+        }
         if vm.selectedItem != nil {
             vm.changeText = mainField.stringValue
         } else {
@@ -570,6 +718,15 @@ final class QuickAddBarView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if control === previewTitleField {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                textView.unmarkText()
+                vm.setDraftTitle(textView.string)
+                Task { await vm.submitQuickAdd() }
+                return true
+            }
+            return false
+        }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             textView.unmarkText()
             if vm.selectedItem != nil {
@@ -683,5 +840,134 @@ private final class CheatSheetViewController: NSViewController {
     @objc private func pickExample(_ sender: NSButton) {
         guard let sample = sender.identifier?.rawValue else { return }
         onPickExample(sample)
+    }
+}
+
+@MainActor
+private final class DraftTimeEditorViewController: NSViewController {
+    private let kind: ItemKind
+    private let startPicker = NSDatePicker()
+    private let endPicker = NSDatePicker()
+    private let allDayCheckbox = NSButton(checkboxWithTitle: "All day", target: nil, action: nil)
+    private let onApply: (Date, Date, Bool) -> Void
+    private var lastDuration: TimeInterval
+
+    init(
+        kind: ItemKind,
+        startDate: Date,
+        endDate: Date,
+        isAllDay: Bool,
+        timeZone: TimeZone,
+        onApply: @escaping (Date, Date, Bool) -> Void
+    ) {
+        self.kind = kind
+        self.onApply = onApply
+        self.lastDuration = max(1800, endDate.timeIntervalSince(startDate))
+        super.init(nibName: nil, bundle: nil)
+
+        startPicker.datePickerStyle = .textFieldAndStepper
+        startPicker.datePickerElements = isAllDay ? [.yearMonthDay] : [.yearMonthDay, .hourMinute]
+        startPicker.timeZone = timeZone
+        startPicker.dateValue = startDate
+        startPicker.target = self
+        startPicker.action = #selector(startChanged)
+
+        endPicker.datePickerStyle = .textFieldAndStepper
+        endPicker.datePickerElements = [.yearMonthDay, .hourMinute]
+        endPicker.timeZone = timeZone
+        endPicker.dateValue = max(startDate, endDate)
+        endPicker.target = self
+        endPicker.action = #selector(endChanged)
+
+        allDayCheckbox.state = isAllDay ? .on : .off
+        allDayCheckbox.target = self
+        allDayCheckbox.action = #selector(allDayChanged)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = FlippedView()
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+
+        let titleLbl = NSTextField(labelWithString: kind == .reminder ? "Edit Reminder Time" : "Edit Date & Time")
+        titleLbl.font = .systemFont(ofSize: 12, weight: .bold)
+        stack.addArrangedSubview(titleLbl)
+        stack.addArrangedSubview(allDayCheckbox)
+
+        let startRow = makePickerRow(label: kind == .reminder ? "Due:" : "Starts:", picker: startPicker)
+        stack.addArrangedSubview(startRow)
+        startRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        if kind == .event {
+            let endRow = makePickerRow(label: "Ends:", picker: endPicker)
+            stack.addArrangedSubview(endRow)
+            endRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        syncAllDayState()
+
+        let btnRow = NSStackView()
+        btnRow.orientation = .horizontal
+        let applyBtn = PillButton(title: "Apply", font: .systemFont(ofSize: 11, weight: .semibold), horizontalPadding: 10, verticalPadding: 4)
+        applyBtn.fillColor = ProntoTheme.accent
+        applyBtn.textColor = .white
+        applyBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.onApply(self.startPicker.dateValue, self.endPicker.dateValue, self.allDayCheckbox.state == .on)
+        }
+        btnRow.addArrangedSubview(NSView())
+        btnRow.addArrangedSubview(applyBtn)
+        stack.addArrangedSubview(btnRow)
+        btnRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 256),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
+        ])
+        self.view = root
+    }
+
+    private func makePickerRow(label: String, picker: NSDatePicker) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        let lbl = NSTextField(labelWithString: label)
+        lbl.font = .systemFont(ofSize: 11.5, weight: .medium)
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(picker)
+        return row
+    }
+
+    private func syncAllDayState() {
+        let allDay = (allDayCheckbox.state == .on)
+        startPicker.datePickerElements = allDay ? [.yearMonthDay] : [.yearMonthDay, .hourMinute]
+        endPicker.isEnabled = !allDay
+    }
+
+    @objc private func allDayChanged() {
+        syncAllDayState()
+    }
+
+    @objc private func startChanged() {
+        if endPicker.dateValue <= startPicker.dateValue {
+            endPicker.dateValue = startPicker.dateValue.addingTimeInterval(lastDuration)
+        }
+    }
+
+    @objc private func endChanged() {
+        if endPicker.dateValue > startPicker.dateValue {
+            lastDuration = endPicker.dateValue.timeIntervalSince(startPicker.dateValue)
+        }
     }
 }

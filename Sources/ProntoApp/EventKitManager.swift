@@ -372,13 +372,18 @@ final class EventKitManager {
 
     // MARK: - Mutations + Undo
 
-    func addItem(from parsed: ParsedQuickAdd, notes: String? = nil, inviteContacts: [ContactMatch] = []) async -> CalendarItem? {
+    func addItem(
+        from parsed: ParsedQuickAdd,
+        notes: String? = nil,
+        inviteContacts: [ContactMatch] = [],
+        preserveExactTitle: Bool = false
+    ) async -> CalendarItem? {
         let combinedNotes = [parsed.notes, notes]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
-        let finalTitle = isSampleMode
+        let finalTitle = (isSampleMode || preserveExactTitle)
             ? parsed.title
             : Self.enrichedTitle(from: parsed, inviteContacts: inviteContacts)
         var finalNotes = combinedNotes
@@ -1056,9 +1061,11 @@ final class EventKitManager {
         }
         guard !missing.isEmpty else { return parsed.title }
         let suffix = missing.joined(separator: ", ")
-        let lastWord = parsed.title.split(whereSeparator: \.isWhitespace).last?.lowercased() ?? ""
+        let lowerTitle = parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lastWord = lowerTitle.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
         let directVerbs: Set<String> = ["call", "meet", "text", "email", "ping", "ask", "message", "dm", "visit", "see", "pay", "with"]
-        if directVerbs.contains(lastWord) {
+        let directPhrases = ["wake up", "pick up", "drop off", "check on", "look after"]
+        if directVerbs.contains(lastWord) || directPhrases.contains(where: { lowerTitle.hasSuffix($0) }) {
             return "\(parsed.title) \(suffix)"
         }
         return "\(parsed.title) with \(suffix)"

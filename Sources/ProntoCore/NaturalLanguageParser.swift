@@ -22,11 +22,15 @@ public struct NaturalLanguageParser {
 
         var working = trimmed
         var kind: ItemKind = .event
+        var hadEventWrapper = false
 
         // 1. Detect reminder prefix ("todo", "task", "remind me to", "reminder:")
         if let stripped = stripReminderPrefix(from: working) {
             kind = .reminder
             working = stripped
+        } else if let eventPrefixStripped = stripEventCommandPrefix(from: working) {
+            hadEventWrapper = true
+            working = eventPrefixStripped
         }
 
         // 2. Extract /calendar
@@ -58,6 +62,10 @@ public struct NaturalLanguageParser {
         if let rec = recResult.recurrence {
             recurrence = rec
             working = recResult.remaining
+        }
+        if hadEventWrapper,
+           let eventWord = working.range(of: #"^\s*(?:new\s+)?event\b(?:\s+(?:called|named|titled))?\s*"#, options: [.regularExpression, .caseInsensitive]) {
+            working.removeSubrange(eventWord)
         }
 
         // 6. Extract #place (also check "⌥↩: when you leave" / "when i leave")
@@ -131,12 +139,12 @@ public struct NaturalLanguageParser {
         }
 
         // Clean trailing connectors ("at", "on", "in", "by") left behind after extraction
-        if kind == .reminder && relativeTimeOffset != nil,
-           let leadTo = working.range(of: #"^\s*to\s+"#, options: [.regularExpression, .caseInsensitive]) {
+        if (hadEventWrapper || (kind == .reminder && relativeTimeOffset != nil)),
+           let leadTo = working.range(of: #"^\s*(?:to|for)\s+"#, options: [.regularExpression, .caseInsensitive]) {
             working.removeSubrange(leadTo)
         }
         var title = cleanTitle(working)
-        if kind == .reminder && !title.isEmpty {
+        if (kind == .reminder || hadEventWrapper) && !title.isEmpty {
             title = title.prefix(1).uppercased() + title.dropFirst()
         }
         if title.isEmpty {
@@ -516,6 +524,14 @@ public struct NaturalLanguageParser {
         return nil
     }
 
+    private func stripEventCommandPrefix(from text: String) -> String? {
+        let pat = #"^(?:add|create|schedule|make|book)\s+(?:(?:an?|the|new)\s+)?(?=(?:(?:daily|weekly|monthly|yearly|everyday|every\s+\w+)\s+)?event\b)"#
+        guard let range = text.range(of: pat, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        return String(text[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+    }
+
     private func stripEditPrefixes(from text: String) -> String {
         var result = text
         let patterns = [
@@ -774,8 +790,8 @@ public struct NaturalLanguageParser {
 
     private func extractTimeRange(from text: String) -> (range: (start: (Int, Int), end: (Int, Int))?, remaining: String) {
         let patterns = [
-            #"\bbetween\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to|and)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#,
-            #"\b(?:from\s+)?(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#
+            #"\b(?:(?:starting|beginning)\s+)?between\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to|and)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#,
+            #"\b(?:(?:(?:starting|beginning)\s+)?(?:from\s+)?)(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b"#
         ]
         for (idx, pat) in patterns.enumerated() {
             guard let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
@@ -799,7 +815,7 @@ public struct NaturalLanguageParser {
                 let s2L = s2.lowercased()
 
                 // Without `between`/`from`, require at least one explicit time marker (`:`, `.`, `am`, `pm`)
-                if idx == 1 && !full.hasPrefix("from ") {
+                if idx == 1 && !(full.hasPrefix("from ") || full.hasPrefix("starting ") || full.hasPrefix("beginning ")) {
                     let hasMarker = s1L.contains(":") || s1L.contains(".") || s1L.contains("am") || s1L.contains("pm")
                         || s2L.contains(":") || s2L.contains(".") || s2L.contains("am") || s2L.contains("pm")
                     if !hasMarker { continue }
@@ -826,11 +842,11 @@ public struct NaturalLanguageParser {
     }
 
     private func extractSingleTime(from text: String) -> (time: (hour: Int, minute: Int)?, remaining: String) {
-        // Explicit "at 4", "at 9:30", "at 7.30", "1pm", "7:40am", "14:30"
+        // Explicit "at 4", "starting at 5 am", "at 9:30", "at 7.30", "1pm", "7:40am", "14:30"
         let patterns = [
-            #"\b(?:at\s+)?(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\b"#,
-            #"\b(?:at\s+)?(\d{1,2}\s*(?:am|pm))\b"#,
-            #"\bat\s+(\d{1,2})\b"#,
+            #"\b(?:(?:starting|beginning)\s+)?(?:at\s+)?(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\b"#,
+            #"\b(?:(?:starting|beginning)\s+)?(?:at\s+)?(\d{1,2}\s*(?:am|pm))\b"#,
+            #"\b(?:(?:starting|beginning)\s+)?at\s+(\d{1,2})\b"#,
             #"\b(noon|midnight)\b"#
         ]
         for pat in patterns {
@@ -1095,7 +1111,7 @@ public struct NaturalLanguageParser {
         var s = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip dangling prepositions at the very end ("Dentist on", "Call Mom at", "Meeting to")
-        while let range = s.range(of: #"\s+(?:at|on|in|for|until|till|to)$"#, options: [.regularExpression, .caseInsensitive]) {
+        while let range = s.range(of: #"\s+(?:at|on|in|for|until|till|to|from|starting|beginning)$"#, options: [.regularExpression, .caseInsensitive]) {
             s.removeSubrange(range)
         }
         // Strip leading dangling "to " if someone wrote "to Friday"

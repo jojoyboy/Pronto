@@ -198,8 +198,22 @@ do {
     }
 }
 
+// 13. Conversational "Add a daily event starting at 5 am till 8 am to wake up @Abha /Calendar"
+do {
+    let ref = makeRef(2026, 12, 9, 4, 30)
+    if let p = require(parser.parseQuickAdd("Add a daily event starting at 5 am till 8 am to wake up @Abha /Calendar", referenceDate: ref, calendar: cal), "daily wrapper") {
+        expect(p.kind == .event, "expected event")
+        expect(p.title == "Wake up", "title was \(p.title)")
+        expect(p.recurrence?.frequency == .daily, "expected daily recurrence")
+        expect(p.calendarQuery == "Calendar", "calendar was \(p.calendarQuery ?? "nil")")
+        expect(p.personQueries.first?.query == "Abha", "expected Abha")
+        expect(cal.component(.hour, from: p.startDate) == 5, "expected 05h")
+        expect(cal.component(.hour, from: p.endDate) == 8, "expected 08h")
+    }
+}
+
 if failures > 0 {
     fputs("❌ \(failures) test assertion(s) failed.\n", stderr)
     exit(1)
 }
-print("✅ All ProntoCore tests passed (12 test suites).")
+print("✅ All ProntoCore tests passed (13 test suites).")

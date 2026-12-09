@@ -24,12 +24,25 @@ final class PopoverViewModel {
     var selectedDate: Date = Date()
     var displayedMonth: Date = Date()
     var quickAddText: String = "" {
-        didSet { recomputeDraft() }
+        didSet {
+            if quickAddText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resetDraftOverrides()
+            } else if oldValue != quickAddText {
+                customDraftTitle = nil
+            }
+            recomputeDraft()
+        }
     }
     var quickAddNotes: String = ""
     var overrideKind: ItemKind? {
         didSet { recomputeDraft() }
     }
+    var customDraftTitle: String?
+    var customDraftStartDate: Date?
+    var customDraftEndDate: Date?
+    var customDraftIsAllDay: Bool?
+    var customDraftCalendarQuery: String?
+    var customDraftRecurrence: RecurrenceSpec??
     var inviteToggles: [String: Bool] = [:]
     var draftPreview: ParsedQuickAdd?
     var importedScreenshotDraft: ParsedQuickAdd?
@@ -152,6 +165,25 @@ final class PopoverViewModel {
         if let overrideKind {
             parsed.kind = overrideKind
         }
+        if let customDraftTitle {
+            let clean = customDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { parsed.title = clean }
+        }
+        if let customDraftIsAllDay {
+            parsed.isAllDay = customDraftIsAllDay
+        }
+        if let customDraftStartDate {
+            parsed.startDate = customDraftStartDate
+        }
+        if let customDraftEndDate {
+            parsed.endDate = customDraftEndDate
+        }
+        if let customDraftCalendarQuery {
+            parsed.calendarQuery = customDraftCalendarQuery
+        }
+        if let customRec = customDraftRecurrence {
+            parsed.recurrence = customRec
+        }
         // Apply user's ⌘I / Invite pill overrides
         parsed.personQueries = parsed.personQueries.map { person in
             var copy = person
@@ -161,6 +193,39 @@ final class PopoverViewModel {
             return copy
         }
         draftPreview = parsed
+    }
+
+    func setDraftTitle(_ title: String) {
+        customDraftTitle = title
+        recomputeDraft()
+    }
+
+    func setDraftSchedule(start: Date, end: Date, isAllDay: Bool) {
+        customDraftStartDate = start
+        customDraftEndDate = isAllDay
+            ? (activeCalendar.date(byAdding: .day, value: 1, to: activeCalendar.startOfDay(for: start)) ?? start.addingTimeInterval(86400))
+            : max(start, end)
+        customDraftIsAllDay = isAllDay
+        recomputeDraft()
+    }
+
+    func setDraftCalendar(_ calendarTitle: String) {
+        customDraftCalendarQuery = calendarTitle
+        recomputeDraft()
+    }
+
+    func setDraftRecurrence(_ spec: RecurrenceSpec?) {
+        customDraftRecurrence = .some(spec)
+        recomputeDraft()
+    }
+
+    private func resetDraftOverrides() {
+        customDraftTitle = nil
+        customDraftStartDate = nil
+        customDraftEndDate = nil
+        customDraftIsAllDay = nil
+        customDraftCalendarQuery = nil
+        customDraftRecurrence = nil
     }
 
     func recomputePatch() {
@@ -217,7 +282,8 @@ final class PopoverViewModel {
         guard let created = await eventKit.addItem(
             from: draft,
             notes: quickAddNotes,
-            inviteContacts: resolvedContacts
+            inviteContacts: resolvedContacts,
+            preserveExactTitle: customDraftTitle != nil
         ) else {
             showNotice(draft.kind == .reminder ? "Couldn’t save reminder" : "Couldn’t save event")
             return
@@ -236,6 +302,7 @@ final class PopoverViewModel {
         quickAddText = ""
         quickAddNotes = ""
         overrideKind = nil
+        resetDraftOverrides()
         inviteToggles = [:]
         importedScreenshotDraft = nil
         draftPreview = nil
